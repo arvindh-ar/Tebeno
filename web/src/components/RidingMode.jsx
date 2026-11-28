@@ -20,6 +20,7 @@
  * of screen width. The buttons here are full-width or half-width by design.
  */
 import { STATES } from '../state/machine.js';
+import { readbackText } from '../intent/localMatcher.js';
 import { MODES, ENTER_HIGHWAY_KMH, EXIT_HIGHWAY_KMH } from '../sim/speedMode.js';
 
 const STATE_LABEL = {
@@ -298,9 +299,9 @@ export default function RidingMode({
                 Waiting for your answer
               </span>
             </div>
-            <p className="mt-1.5 text-sm text-sky-200/80">Did you say</p>
+            <p className="mt-1.5 text-sm text-sky-200/80">Did you say:</p>
             <p className="text-2xl font-bold leading-snug text-white">
-              &ldquo;{pendingReadback}&rdquo;?
+              &ldquo;{readbackText(pendingReadback)}&rdquo;?
             </p>
             {explainIndicators ? (
               <p className="mt-2 border-t border-sky-800/60 pt-2 text-[11px] leading-snug text-sky-200/80">

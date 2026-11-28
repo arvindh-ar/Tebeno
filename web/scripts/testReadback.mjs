@@ -17,7 +17,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (u, o) => realFetch(String(u).replace(/^\/api/, 'http://localhost:8787'), o);
 globalThis.window = globalThis;
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-globalThis.navigator = globalThis.navigator || {};
+if (!globalThis.navigator) globalThis.navigator = {};
 
 /** Everything the app tried to say, in order. */
 const uttered = [];
@@ -61,12 +61,12 @@ const { createMachine } = await import('../src/state/machine.js');
 const CTX = { progressM: 3000, progressS: 220, speedKmh: 42, mode: 'city', home: { lat: 12.98, lon: 80.21 } };
 
 /** Build a machine whose speech and recording are recorded, not performed. */
-function harness({ confirm }) {
+function harness({ confirm, primary = 'en-IN' }) {
   uttered.length = 0;
   let listenCount = 0;
   const m = createMachine({
     getContext: () => CTX,
-    getLanguages: () => ({ primary: 'en-IN', secondary: 'ta-IN' }),
+    getLanguages: () => ({ primary, secondary: primary === 'en-IN' ? 'ta-IN' : 'en-IN' }),
     getVocabulary: () => [],
     getConfirmTranscript: () => confirm,
     onState: () => {},
@@ -241,14 +241,27 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
   check('readback released after giving up', m.pendingReadback === null, String(m.pendingReadback));
 }
 
-// --- 13. the readback must be AUDIBLE, in the language actually spoken.
+// --- 13. the readback must be AUDIBLE, in ONE voice: the primary language.
 {
+  globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
+  const { m, spoken } = harness({ confirm: true, primary: 'ta-IN' });
+  await ask(m, 'வீட்டுக்கு எவ்வளவு தூரம்');
+  const said = spoken.join(' | ');
+  check('Tamil primary: readback repeats the Tamil words',
+    /வீட்டுக்கு/.test(said), said);
+  globalThis.__voices = undefined;
+}
+{
+  // English primary, Tamil words: the English voice cannot read them, so the
+  // readback must not be a silent half sentence - even with a Tamil voice
+  // installed, because the readback no longer switches voices.
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
   const { m, spoken } = harness({ confirm: true });
   await ask(m, 'வீட்டுக்கு எவ்வளவு தூரம்');
   const said = spoken.join(' | ');
-  check('Tamil readback repeats the words when a Tamil voice exists',
-    /வீட்டுக்கு/.test(said), said);
+  check('English primary, Tamil words: asks a speakable question', /did you say that/i.test(said), said);
+  check('English primary, Tamil words: no unreadable text', !/வீட்டுக்கு/.test(said), said);
+  globalThis.__voices = undefined;
 }
 {
   // Same question, but the phone has ONLY an English voice: repeating Tamil
@@ -272,15 +285,16 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
     /did you say/i.test(joined) && /what is my next turn/i.test(joined), joined);
 }
 
-// --- 14. MIXED-LANGUAGE readback: each run in a voice that can say it.
+// --- 14. MIXED-LANGUAGE readback: the whole sentence in ONE voice.
 {
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: true, primary: 'ta-IN' });
   await ask(m, 'Anna Salai வழியா');
   const said = spoken.join(' | ');
-  check('mixed: English run is spoken', /Anna Salai/.test(said), said);
-  check('mixed: Tamil run is spoken', /வழியா/.test(said), said);
-  check('mixed: runs are separate utterances, not one', spoken.length >= 3, 'utterances=' + spoken.length);
+  check('mixed: English words are spoken', /Anna Salai/.test(said), said);
+  check('mixed: Tamil words are spoken', /வழியா/.test(said), said);
+  check('mixed: one utterance, one voice', spoken.length === 1, 'utterances=' + spoken.length + ': ' + said);
+  check('mixed: no trailing punctuation read out', !/\.\s*\?$|\.$/.test(said), said);
   globalThis.__voices = undefined;
 }
 {

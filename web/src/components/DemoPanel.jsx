@@ -91,6 +91,92 @@ function VoiceSupport({ languages }) {
   );
 }
 
+/** One exchange: what the rider said, and what the app said back. */
+function Exchange({ r }) {
+  const time = r.timestamp ? new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+  return (
+    <li className="border-t border-zinc-800 px-2 py-1.5 first:border-t-0">
+      <div className="flex flex-wrap items-baseline gap-x-2 text-[10px] text-zinc-500">
+        <span className="tabular-nums">{time}</span>
+        <span>{r.trigger || ''}</span>
+        <span className="text-zinc-400">{r.matchedTool || 'no tool'}</span>
+        <span>{r.matchMethod || ''}</span>
+        {r.latencyTotalMs != null ? <span className="tabular-nums">{r.latencyTotalMs}ms</span> : null}
+        {r.failureType ? <span className="text-amber-400">{r.failureType}</span> : null}
+        {r.correctIntent === true || r.correctIntent === 'true' ? <span className="text-green-400">✓ marked correct</span> : null}
+        {r.correctIntent === false || r.correctIntent === 'false' ? <span className="text-red-400">✗ marked wrong</span> : null}
+      </div>
+      <p className="mt-0.5 break-words text-xs text-zinc-200">
+        <span className="text-zinc-500">Rider: </span>{r.transcript || <span className="text-zinc-600">(nothing heard)</span>}
+      </p>
+      <p className="break-words text-xs text-sky-200">
+        <span className="text-zinc-500">App: </span>{r.spokenText || <span className="text-zinc-600">(no reply)</span>}
+      </p>
+    </li>
+  );
+}
+
+/**
+ * Conversations from earlier page loads, read back from localStorage, so a
+ * test run can be reviewed after the fact instead of only while it is live.
+ */
+function PastSessions() {
+  const [sessions, setSessions] = useState([]);
+  const [openId, setOpenId] = useState(null);
+  useEffect(() => log.subscribePast(setSessions), []);
+
+  return (
+    <Section
+      title={`Previous conversations (${sessions.length})`}
+      right={sessions.length ? (
+        <Chip onClick={() => { if (window.confirm('Delete all previous conversations from this browser?')) log.clearPastSessions(); }}>
+          Clear all
+        </Chip>
+      ) : null}
+    >
+      {sessions.length === 0 ? (
+        <p className="text-xs text-zinc-500">
+          None yet. Each page load is one session; once you reload, this one appears here.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {sessions.map((s) => {
+            const open = openId === s.id;
+            const started = new Date(s.startedAt);
+            return (
+              <li key={s.id} className="rounded-lg border border-zinc-800">
+                <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                  <button
+                    type="button" onClick={() => setOpenId(open ? null : s.id)}
+                    className="flex-1 text-left text-xs text-zinc-300"
+                  >
+                    <span className="text-zinc-500">{open ? '▼' : '▶'}</span>{' '}
+                    {started.toLocaleDateString()} {started.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    <span className="text-zinc-500"> · {s.records.length} exchange{s.records.length === 1 ? '' : 's'}</span>
+                  </button>
+                  <div className="flex gap-1.5">
+                    <Chip onClick={() => log.downloadCsv(`rider-interactions-${s.startedAt.slice(0, 19).replace(/[:T]/g, '-')}.csv`, s.records)}>CSV</Chip>
+                    <Chip onClick={() => log.deleteSession(s.id)}>Delete</Chip>
+                  </div>
+                </div>
+                {open ? (
+                  <ul className="max-h-72 overflow-auto border-t border-zinc-800">
+                    {s.records.map((r) => <Exchange key={r.interactionId} r={r} />)}
+                  </ul>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="mt-2 text-[11px] text-zinc-600">
+        Saved in this browser only (localStorage), last 30 sessions. Same fields as the live log,
+        so trip context and Home coordinates are never stored.
+      </p>
+    </Section>
+  );
+}
+
 export default function DemoPanel({
   speedKmh, onSpeed,
   languages, onLanguages,
@@ -426,6 +512,8 @@ export default function DemoPanel({
                   coordinates are never written to this log.
                 </p>
               </Section>
+
+              <PastSessions />
             </>
           )}
 
