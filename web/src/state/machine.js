@@ -8,7 +8,7 @@
  *
  * States: idle -> listening -> thinking -> answering -> idle
  */
-import { recordUtterance } from '../voice/recorder.js';
+import { recordUtterance, recorderSupported } from '../voice/recorder.js';
 import { listenOnce, webSpeechSupported } from '../voice/webSpeech.js';
 import { speak, stopSpeaking, canSpeakLang } from '../voice/tts.js';
 import { chimeListening, chimeStopped, chimeAlert, chimeConfirm, BT_SWITCH_DELAY_MS } from '../voice/chime.js';
@@ -75,8 +75,62 @@ export function createMachine(deps = {}) {
   /** How many times we have re-prompted for a yes/no on the current readback. */
   let readbackPrompts = 0;
 
+  /**
+   * When to read a question back before answering it.
+   *
+   *   'off'     never. The FR-11 echo in the answer still states what was
+   *             understood, so nothing is silently guessed.
+   *   'unsure'  only when the local matcher is NOT confident - the default,
+   *             and the only setting a rider should ever be on. A phrase the
+   *             matcher knows is answered straight away.
+   *   'always'  every question, no matter how clear. Kept because the
+   *             confirmation flow is otherwise impossible to demonstrate on
+   *             purpose: you would have to invent a phrase the matcher
+   *             happens to miss. Judges and TESTS.txt use this.
+   *
+   * 'always' used to be the only behaviour, and it is what riders objected
+   * to: it asked for a yes/no on every single turn and roughly tripled the
+   * time to an answer.
+   *
+   * A boolean from an older stored setting still works - true means 'unsure'.
+   */
+  const confirmMode = () => {
+    const v = deps.getConfirmTranscript?.();
+    if (v === 'always' || v === 'unsure' || v === 'off') return v;
+    return v ? 'unsure' : 'off';
+  };
+
   let abort = null;
   let sttEngine = 'gemini';
+
+  /**
+   * Whether Gemini speech-to-text is usable THIS SESSION.
+   *
+   * This exists because the two engines capture audio in completely different
+   * ways, and the choice has to be made BEFORE the microphone opens:
+   *
+   *   Gemini    we record a clip with MediaRecorder, then upload it.
+   *   Web Speech  recognises LIVE audio and cannot be handed a stored clip.
+   *
+   * The old flow recorded first and only fell back to Web Speech after the
+   * upload failed - which opened the microphone a SECOND time, during the
+   * "Thinking" state, and threw the rider's actual question away. On screen
+   * the app said it was transcribing while it was in fact listening, and the
+   * only words that counted were the ones spoken after the label said it had
+   * stopped listening. That is the desync this latch removes.
+   *
+   * Seeded from /health (no key = never try Gemini) and latched off after a
+   * failure, so a session pays the cost of discovering this at most once.
+   */
+  let geminiSttOk = true;
+  const geminiSttUsable = () =>
+    geminiSttOk &&
+    deps.getGeminiAvailable?.() !== false &&
+    // deps.recordUtterance is the test seam. If one is injected, a recorder
+    // exists by definition - checking the real MediaRecorder here would send
+    // every test down the Web Speech branch and quietly stop exercising the
+    // seam at all.
+    (Boolean(deps.recordUtterance) || recorderSupported());
 
   const setState = (s) => {
     state = s;
@@ -88,6 +142,45 @@ export function createMachine(deps = {}) {
     lastSpokenText = text;
     consecutiveFailures = 0; // FR-13
   };
+
+  /**
+   * Did the rider mean yes, no, or neither?
+   *
+   * Hybrid, for the same reason intent routing is hybrid (FR-10): the word
+   * list answers the common cases instantly and offline, and anything it
+   * cannot decide goes to the model.
+   *
+   * A list on its own was the bug here. Riders confirm with "aama", "seri",
+   * "haan", "theek hai", "houdu", "correct", "right right", and refuse with
+   * "illa", "nahi", "alla", "adhu illa", "wrong" - across five languages and
+   * however the transcriber chose to spell them that day. No list covers
+   * that, and a list long enough to try starts eating real questions.
+   *
+   * Returns 'unclear' rather than guessing. Acting on a guessed yes is the
+   * exact failure FR-26 exists to prevent, so an unclear reply must never
+   * become a confirmation.
+   *
+   * @returns {Promise<'yes'|'no'|'unclear'>}
+   */
+  async function yesNo(transcript) {
+    const text = String(transcript || '').trim();
+    if (!text) return 'unclear';
+
+    // Fast path: no network, microseconds. Covers "yes", "no", "aama",
+    // "illa" and the rest of the list in phrases.js.
+    if (isConfirm(text)) return 'yes';
+    if (isCancel(text)) return 'no';
+
+    // Ambiguous - ask the model. A failure here degrades to 'unclear', which
+    // re-prompts; it never degrades to 'yes'.
+    try {
+      const r = await api.confirmYesNo(text, { signal: abort?.signal });
+      const a = r?.answer;
+      return a === 'yes' || a === 'no' ? a : 'unclear';
+    } catch {
+      return 'unclear';
+    }
+  }
 
   /** Speak an answer and settle back to idle. */
   async function say(text, { store = true, lang } = {}) {
@@ -257,21 +350,33 @@ export function createMachine(deps = {}) {
     // A live readback consumes this turn and nothing else. Checked BEFORE
     // isCancel, because here "no" does not mean "cancel everything" - it
     // means "that is not what I said", which reopens listening instead.
-    if (pendingReadback) return settleReadback(isConfirm(transcript), ctx);
+    if (pendingReadback) {
+      const verdict = await yesNo(transcript);
+      // Neither yes nor no: the rider said something else entirely. Do not
+      // read it as a refusal - that used to throw the question away and
+      // reopen the mic, which is how one misheard word became three turns.
+      // handleFailure prompts "Yes or no?" once, then answers anyway.
+      if (verdict === 'unclear') {
+        return handleFailure({ failureType: 'unclear_confirmation', transcript, t0, ctx });
+      }
+      return settleReadback(verdict === 'yes', ctx);
+    }
 
     // FR-19 first: a cancellation must never be routed to a tool.
     if (isCancel(transcript)) return cancel();
 
     // FR-26: a pending action consumes the next yes/no and nothing else.
     if (pendingAction) {
-      if (isConfirm(transcript)) {
+      const verdict = await yesNo(transcript);
+      if (verdict === 'yes') {
         const action = pendingAction;
         pendingAction = null;
         const text = action.action === 'reroute' ? `Rerouted ${action.to}` : 'Done';
         trip.addExchange({ transcript, tool: 'confirm', answer: text });
         return say(text);
       }
-      // Silence or "No" changes nothing.
+      // "No", silence, or anything unclear changes nothing. An action is
+      // carried out on an explicit yes and on nothing else (FR-26).
       pendingAction = null;
       return say('Okay, no change');
     }
@@ -300,14 +405,26 @@ export function createMachine(deps = {}) {
           }
         } catch { /* fall through - counts as a failure below */ }
       } else if (webSpeechSupported() && script.wrongScript) {
-        // Web Speech cannot re-process audio, so listen once more instead.
+        // Web Speech cannot re-process audio, so listen once more instead -
+        // and the screen must SAY so. Listening under a "Thinking" label is
+        // the same desync as the old STT fallback: the rider talks into a mic
+        // the app is not admitting to, or stays quiet while it waits.
+        setState(STATES.LISTENING);
+        chimeListening();
         try {
-          const again = await listenOnce({ lang: hint, signal: abort?.signal });
+          const again = await listenOnce({
+            lang: hint,
+            signal: abort?.signal,
+            onPartial: (text) => deps.onTranscript?.(text, { pass: 2, lang: hint, engine: 'webspeech', partial: true }),
+          });
+          setState(STATES.THINKING);
           if (again.transcript) {
             deps.onTranscript?.(again.transcript, { pass: 2, lang: hint, engine: 'webspeech' });
             return resolve(again.transcript, { t0, clip, ctx, triedSecondLanguage: true });
           }
-        } catch { /* fall through */ }
+        } catch {
+          setState(STATES.THINKING); /* fall through */
+        }
       }
     }
 
@@ -320,7 +437,15 @@ export function createMachine(deps = {}) {
     //
     // Cost: this adds a full speak-listen round trip to every question. That is
     // the trade being made deliberately - see the flag's comment in App.jsx.
-    if (!skipReadback && deps.getConfirmTranscript?.() && transcript.trim()) {
+    // ...and, on the default 'unsure' setting, ONLY when the local matcher
+    // is not confident about what it heard. Confirming every single question
+    // was the behaviour riders objected to: it asked for a yes/no even when
+    // the match was unambiguous. A readback earns its cost only where there
+    // is real doubt - which is exactly where `unmatched` is true, and exactly
+    // the turns that would otherwise cost a model round trip anyway.
+    const cmode = confirmMode();
+    const wantReadback = cmode === 'always' || (cmode === 'unsure' && unmatched);
+    if (!skipReadback && wantReadback && transcript.trim()) {
       pendingReadback = { transcript, t0, clip };
       readbackPrompts = 0;
 
@@ -464,44 +589,52 @@ export function createMachine(deps = {}) {
     else chimeListening();
     const listenReadyAt = Date.now();
 
-    let clip = null;
     let transcript = '';
 
+    // THE ENGINE IS CHOSEN HERE, before a single byte is captured, because
+    // the two engines listen in incompatible ways. See geminiSttOk above.
+    const useGemini = geminiSttUsable();
+
     try {
-      // --- capture
-      try {
-        // deps.recordUtterance is a test seam - the app never passes it.
-        clip = await (deps.recordUtterance || recordUtterance)({
-          signal: abort.signal,
-          onLevel: deps.onLevel,
-          onSilenceStop: () => chimeStopped(), // FR-17
-        });
-      } catch {
-        clip = null;
-      }
+      if (useGemini) {
+        // ---- Gemini path -------------------------------------------------
+        // Record a clip, close the microphone, THEN upload it.
+        let clip = null;
+        try {
+          // deps.recordUtterance is a test seam - the app never passes it.
+          clip = await (deps.recordUtterance || recordUtterance)({
+            signal: abort.signal,
+            onLevel: deps.onLevel,
+            onSilenceStop: () => chimeStopped(), // FR-17
+          });
+        } catch {
+          clip = null;
+        }
 
-      const speechEndAt = Date.now();
+        const speechEndAt = Date.now();
 
-      if (clip && !clip.heardVoice) {
-        // FR-17: silence - chime already played, just stop. Not a failure.
-        setState(STATES.IDLE);
-        logInteraction({
-          trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
-          failureType: 'silence', consecutiveFailures,
-          latencyTriggerToListenMs: listenReadyAt - t0,
-        });
-        return;
-      }
+        if (clip && !clip.heardVoice) {
+          // FR-17: silence - chime already played, just stop. Not a failure.
+          setState(STATES.IDLE);
+          logInteraction({
+            trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
+            failureType: 'silence', consecutiveFailures,
+            latencyTriggerToListenMs: listenReadyAt - t0,
+          });
+          return undefined;
+        }
 
-      // A turn aborted on purpose (the Yes/No buttons, a new question, an
-      // alert) is NOT a failure. Without this the abort fired by a button
-      // press came back as a spurious "Say that again?".
-      if (abort?.signal?.aborted) return undefined;
+        // A turn aborted on purpose (the Yes/No buttons, a new question, an
+        // alert) is NOT a failure. Without this the abort fired by a button
+        // press came back as a spurious "Say that again?".
+        if (abort?.signal?.aborted) return undefined;
 
-      setState(STATES.THINKING);
+        // The microphone is CLOSED from this line on, so the label is now
+        // telling the truth. Nothing below reopens it within this turn.
+        setState(STATES.THINKING);
 
-      // --- transcribe: Gemini first, Web Speech on failure or quota (FR-08)
-      if (clip?.blob?.size) {
+        if (!clip?.blob?.size) return sttFallback(null);
+
         try {
           const r = await api.transcribe(clip.blob, {
             vocabulary: deps.getVocabulary?.(), // FR-09
@@ -510,46 +643,118 @@ export function createMachine(deps = {}) {
           transcript = r.transcript || '';
           sttEngine = 'gemini';
         } catch (e) {
-          sttEngine = 'webspeech';
-          if (e?.body?.error === 'no_gemini_key') {
-            deps.onDegraded?.({
-              reason: 'no_key_stt',
-              detail: 'Transcribed by the browser. Gemini speech-to-text needs an API key.',
-            });
-          }
+          if (abort?.signal?.aborted) return undefined;
+          return sttFallback(e);
         }
-      } else {
-        sttEngine = 'webspeech';
+
+        deps.onTranscript?.(transcript, { pass: 1, engine: sttEngine, noiseDb: clip?.peakDb });
+
+        if (!transcript.trim()) {
+          return handleFailure({ failureType: 'no_transcript', transcript: '', t0: speechEndAt, ctx });
+        }
+
+        return await resolve(transcript, { t0: speechEndAt, clip, ctx });
       }
 
-      // Neither Gemini (no key) nor Web Speech (browser cannot) - voice input
-      // is impossible, and silently failing looks like a broken microphone.
-      if (!transcript && !webSpeechSupported() && sttEngine === 'webspeech') {
+      // ---- Web Speech path -----------------------------------------------
+      // Recognition IS the listening window here. The microphone opens once,
+      // while the screen says Listening, and closes when the rider stops
+      // talking. There is no clip and no second capture.
+      sttEngine = 'webspeech';
+
+      if (!webSpeechSupported()) {
+        // Neither engine can hear. Failing silently looks like a dead
+        // microphone, which is the one thing a rider cannot debug at 50 km/h.
         deps.onDegraded?.({
           reason: 'no_voice',
-          detail: 'This browser has no speech recognition, and Gemini speech-to-text needs an API key. Use the demo-panel chips, or try Chrome.',
+          detail: 'This browser has no speech recognition, and Gemini speech-to-text is unavailable. Use the demo-panel chips, or try Chrome.',
         });
+        setState(STATES.IDLE);
+        return undefined;
       }
 
-      if (!transcript && webSpeechSupported()) {
-        try {
-          const r = await listenOnce({ lang: deps.getLanguages?.().primary, signal: abort.signal });
-          transcript = r.transcript || '';
-          sttEngine = 'webspeech';
-        } catch { /* handled below */ }
+      let heard;
+      try {
+        heard = await listenOnce({
+          lang: deps.getLanguages?.().primary,
+          signal: abort.signal,
+          // Partial results go straight to the screen. Without them the
+          // Listening panel stays empty until the rider stops, which reads as
+          // "it is not hearing me" and provokes a repeat mid-sentence.
+          onPartial: (text) => deps.onTranscript?.(text, { pass: 1, engine: 'webspeech', partial: true }),
+        });
+      } catch {
+        heard = { transcript: '' };
       }
 
-      deps.onTranscript?.(transcript, { pass: 1, engine: sttEngine, noiseDb: clip?.peakDb });
+      const speechEndAt = Date.now();
+      if (abort?.signal?.aborted) return undefined;
+
+      transcript = heard.transcript || '';
+
+      if (!transcript.trim() && heard.noSpeech) {
+        // FR-17: the rider said nothing. Same outcome as the Gemini path.
+        chimeStopped();
+        setState(STATES.IDLE);
+        logInteraction({
+          trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
+          sttEngine, failureType: 'silence', consecutiveFailures,
+          latencyTriggerToListenMs: listenReadyAt - t0,
+        });
+        return undefined;
+      }
+
+      setState(STATES.THINKING);
+      deps.onTranscript?.(transcript, { pass: 1, engine: 'webspeech' });
 
       if (!transcript.trim()) {
         return handleFailure({ failureType: 'no_transcript', transcript: '', t0: speechEndAt, ctx });
       }
 
-      return await resolve(transcript, { t0: speechEndAt, clip, ctx });
+      return await resolve(transcript, { t0: speechEndAt, clip: null, ctx });
     } catch (e) {
       deps.onError?.(e.message || String(e));
       setState(STATES.IDLE);
     }
+  }
+
+  /**
+   * Gemini speech-to-text could not transcribe this turn.
+   *
+   * Web Speech cannot be handed the clip we just recorded - it only
+   * recognises live audio - so the rider genuinely has to say it again. The
+   * old code did this silently, reopening the microphone while the screen
+   * still said "Thinking", so the rider never knew their first answer had
+   * been discarded. Say so out loud, reopen a REAL listening window, and
+   * latch the engine off so no later turn repeats the detour.
+   */
+  async function sttFallback(e) {
+    geminiSttOk = false;
+
+    deps.onDegraded?.(
+      e?.body?.error === 'no_gemini_key'
+        ? {
+            reason: 'no_key_stt',
+            detail: 'Switched to the browser transcriber. Gemini speech-to-text needs an API key.',
+          }
+        : {
+            reason: 'stt_failed',
+            detail: 'Gemini speech-to-text did not answer, so the browser transcriber takes over.',
+          }
+    );
+
+    if (!webSpeechSupported()) {
+      deps.onDegraded?.({
+        reason: 'no_voice',
+        detail: 'This browser has no speech recognition, and Gemini speech-to-text is unavailable. Use the demo-panel chips, or try Chrome.',
+      });
+      setState(STATES.IDLE);
+      return undefined;
+    }
+
+    setState(STATES.IDLE);
+    await speak('One moment. Say that again?', { lang: deps.getLanguages?.().primary });
+    return start({ trigger: 'stt-fallback' });
   }
 
   /** Stop everything (button released mid-turn, trip ended). */

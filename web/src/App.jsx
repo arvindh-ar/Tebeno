@@ -71,16 +71,30 @@ export default function App() {
   // Readback confirmation: speak the transcript back and wait for a "yes"
   // before answering. ON by default, as asked.
   //
-  // The trade, so it is a choice and not an accident: this adds a full
-  // speak-listen round trip to EVERY question, roughly tripling time-to-answer
-  // and putting it well outside NFR-01. It buys certainty that a misheard
-  // Tanglish question is never answered confidently and wrongly. Turn it off
-  // to demo the fast path; the implicit echo ("Next turn: ...") still confirms.
+  /**
+   * When to read a question back before answering: 'off', 'unsure' or
+   * 'always'. See the confirmMode comment in state/machine.js.
+   *
+   * 'unsure' is the default and the only setting a rider should be on. The
+   * readback adds a full speak-listen round trip, so doing it on EVERY
+   * question - which is what 'always' does, and what this used to do - made
+   * every turn roughly three times longer and asked for a yes/no even when
+   * the match was unambiguous. On 'unsure' it fires only where the local
+   * matcher is genuinely in doubt, which is where it buys something: a
+   * misheard Tanglish question never gets answered confidently and wrongly.
+   *
+   * 'always' is kept for demos. The flow cannot otherwise be shown on
+   * purpose - you would have to find a phrase the matcher happens to miss.
+   */
   const [confirmTranscript, setConfirmTranscript] = useState(() => {
     try {
-      return localStorage.getItem('confirmTranscript') !== 'false';
+      const v = localStorage.getItem('confirmTranscript');
+      if (v === 'off' || v === 'unsure' || v === 'always') return v;
+      // Migrate the old boolean. 'true' meant confirm everything, but that is
+      // the behaviour being fixed, so it lands on the new default instead.
+      return v === 'false' ? 'off' : 'unsure';
     } catch {
-      return true;
+      return 'unsure';
     }
   });
   // Plain-language key to the chimes, colours and badges, shown while each
@@ -137,9 +151,17 @@ export default function App() {
   const speedRef = useRef(0);
   const modeRef = useRef(MODES.CITY);
   const langRef = useRef(languages);
-  const confirmRef = useRef(true);
+  const confirmRef = useRef('unsure');
   const routeIdRef = useRef(undefined);
   const routeRef = useRef(null);
+  /**
+   * Whether the backend reports a Gemini key. The machine reads this BEFORE
+   * opening the microphone, so that a keyless session goes straight to the
+   * browser transcriber instead of recording a clip it cannot upload and then
+   * quietly listening a second time. null (health not loaded yet) is treated
+   * as "available" so the first turn is not downgraded by a slow /health.
+   */
+  const geminiRef = useRef(true);
 
   useEffect(() => { speedRef.current = speedKmh; }, [speedKmh]);
   useEffect(() => { modeRef.current = mode; }, [mode]);
@@ -147,6 +169,7 @@ export default function App() {
   useEffect(() => { confirmRef.current = confirmTranscript; }, [confirmTranscript]);
   useEffect(() => { routeIdRef.current = route?.routeId || routeId; }, [route, routeId]);
   useEffect(() => { routeRef.current = route; }, [route]);
+  useEffect(() => { geminiRef.current = health ? health.geminiKey !== false : true; }, [health]);
 
   // --- the route list and backend health, once ----------------------------
   useEffect(() => {
@@ -216,6 +239,7 @@ export default function App() {
         getVocabulary: () => routeRef.current?.vocabulary || [],
         getLanguages: () => langRef.current,
         getConfirmTranscript: () => confirmRef.current,
+        getGeminiAvailable: () => geminiRef.current,
         onState: setState,
         onLevel: setLevel,
         onTranscript: (t, meta) => {

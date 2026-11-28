@@ -10,6 +10,7 @@ import { config, hasGeminiKey } from './config.js';
 import { routeRouter } from './routes/route.js';
 import { sttRouter } from './routes/stt.js';
 import { intentRouter } from './routes/intent.js';
+import { confirmRouter } from './routes/confirm.js';
 import { audioInfo } from './gemini/transcribe.js';
 import { overpassHealth, probeOverpass } from './osm/overpass.js';
 
@@ -39,6 +40,7 @@ app.get('/health', (_req, res) => {
 app.use(routeRouter);
 app.use(sttRouter);
 app.use(intentRouter);
+app.use(confirmRouter);
 
 app.use((err, _req, res, _next) => {
   console.error('[error]', err.message);
@@ -56,7 +58,7 @@ app.listen(config.port, () => {
     console.log('  Gemini key: not set (OPTIONAL - the app runs fine without it)');
     console.log('              Speech-to-text falls back to the browser, and the local');
     console.log('              matcher answers without the model. Add GEMINI_API_KEY to');
-    console.log('              server/.env only if you want Gemini STT and escalation.');
+    console.log('              .env (repo root) only if you want Gemini STT and escalation.');
   }
   console.log(`  STT: ${config.gemini.sttModel}   Tools: ${config.gemini.toolModel}`);
 

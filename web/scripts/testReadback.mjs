@@ -60,7 +60,15 @@ const { createMachine } = await import('../src/state/machine.js');
 
 const CTX = { progressM: 3000, progressS: 220, speedKmh: 42, mode: 'city', home: { lat: 12.98, lon: 80.21 } };
 
-/** Build a machine whose speech and recording are recorded, not performed. */
+/**
+ * Build a machine whose speech and recording are recorded, not performed.
+ *
+ * `confirm` is the readback mode, not a boolean: 'off', 'unsure' (the rider
+ * default - confirm only what the matcher is unsure of) or 'always'. The
+ * cases below use 'always' wherever they need a readback for a phrase the
+ * matcher knows perfectly well, which under 'unsure' would correctly be
+ * answered without asking. Section 'readback modes' covers 'unsure' itself.
+ */
 function harness({ confirm, primary = 'en-IN' }) {
   uttered.length = 0;
   let listenCount = 0;
@@ -88,6 +96,14 @@ function harness({ confirm, primary = 'en-IN' }) {
 /** Let queued microtasks and the stubbed speech timers run. */
 const settle = () => new Promise((r) => setTimeout(r, 350));
 
+/**
+ * Longer settle, for replies that are neither a listed yes nor a listed no.
+ * Those go to the model to be classified - measured at 2.5-3.6s against the
+ * live endpoint - so 350ms would check the assertion before the answer has
+ * come back. Only the cases that deliberately use an off-list reply need it.
+ */
+const settleModel = () => new Promise((r) => setTimeout(r, 7000));
+
 /** Ask a question and wait for the readback, without awaiting the open mic. */
 async function ask(m, text) { m.resolveText(text); await settle(); }
 
@@ -101,7 +117,7 @@ console.log('\nReadback confirmation\n');
 
 // --- 1. flag ON: the question is read back, NOT answered.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'what is my next turn');
   const first = spoken[0] || '';
   check('reads the question back', /did you say/i.test(first), JSON.stringify(first));
@@ -115,7 +131,7 @@ console.log('\nReadback confirmation\n');
 
 // --- 2. "yes" answers the ORIGINAL question.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'what is my next turn');
   spoken.length = 0;
   m.resolveText('yes'); await settle();
@@ -126,27 +142,32 @@ console.log('\nReadback confirmation\n');
 
 // --- 3. Tamil / Hindi yes also confirms.
 for (const word of ['sari', 'haan', 'correct', 'right', 'thats right', 'theek hai', 'ok']) {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
   m.resolveText(word); await settle();
   check(`"${word}" confirms`, /Trip:/.test(spoken.join(' | ')), spoken.join(' | '));
 }
 
-// --- 4. a non-yes reopens listening and answers NOTHING.
+// --- 4. a reply that is NEITHER yes nor no answers nothing and re-prompts.
+// It must not be read as a refusal. Treating every non-yes as a "no" threw
+// the rider's question away and reopened the mic, which is how one unclear
+// word turned into three turns. Now it asks "Yes or no?" once and keeps the
+// question, and a second unclear reply answers it anyway (handleFailure).
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
-  m.resolveText('something completely different'); await settle();
+  m.resolveText('something completely different'); await settleModel();
   const after = spoken.join(' | ');
   check('non-yes does not answer', !/Trip:/.test(after), after);
-  check('non-yes reopens listening', /ask again/i.test(after), after);
+  check('non-yes re-prompts for a yes/no', /yes or no/i.test(after), after);
+  check('non-yes keeps the question pending', m.pendingReadback !== null, String(m.pendingReadback));
 }
 
 // --- 5. flag OFF: straight to the answer, no readback at all.
 {
-  const { m, spoken } = harness({ confirm: false });
+  const { m, spoken } = harness({ confirm: 'off' });
   await ask(m, 'how far');
   const after = spoken.join(' | ');
   check('flag off answers immediately', /Trip:/.test(after), after);
@@ -155,7 +176,7 @@ for (const word of ['sari', 'haan', 'correct', 'right', 'thats right', 'theek ha
 
 // --- 6. a readback must not leak into the next question.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');      // raises a readback
   m.resolveText('yes'); await settle();          // consumes it
   spoken.length = 0;
@@ -168,7 +189,7 @@ for (const word of ['sari', 'haan', 'correct', 'right', 'thats right', 'theek ha
 // --- 7. NATIVE SCRIPT confirmation. A rider answering in their own language is
 //        often transcribed in native script, not romanised.
 for (const word of ['ஆமாம்', 'சரி', 'हाँ', 'ठीक है', 'ಹೌದು', 'ಸರಿ']) {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
   m.resolveText(word); await settle();
@@ -177,7 +198,7 @@ for (const word of ['ஆமாம்', 'சரி', 'हाँ', 'ठीक ह�
 
 // --- 8. NATIVE SCRIPT rejection must re-ask, not answer.
 for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
   m.resolveText(word); await settle();
@@ -186,7 +207,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 
 // --- 9. BUTTON path - the only way to confirm a demo chip.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   check('readback exposed for the buttons', m.pendingReadback === 'how far', String(m.pendingReadback));
   spoken.length = 0;
@@ -195,7 +216,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
   check('readback cleared after the button', m.pendingReadback === null, String(m.pendingReadback));
 }
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
   m.answerReadback(false); await settle(); // reopens the mic; do not await it
@@ -205,17 +226,20 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 
 // --- 10. clicking the SAME chip again must not loop forever silently.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
-  await ask(m, 'how far'); // the reported bug
+  m.resolveText('how far'); await settleModel(); // the reported bug
   check('re-clicking chip is not a confirmation', !/Trip:/.test(spoken.join(' | ')), spoken.join(' | '));
-  check('re-clicking chip reopens cleanly', /ask again/i.test(spoken.join(' | ')), spoken.join(' | '));
+  // Re-asking the same question is not an answer to "Did you say ...?" - it
+  // is neither a yes nor a no - so it re-prompts rather than being swallowed.
+  check('re-clicking chip re-prompts rather than looping',
+    /yes or no/i.test(spoken.join(' | ')), spoken.join(' | '));
 }
 
 // --- 11. the rider must be TOLD a confirmation is wanted, not left guessing.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   const said = spoken.join(' | ');
   check('readback is spoken aloud', /did you say/i.test(said), said);
@@ -226,7 +250,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 // --- 12. silence while confirming must re-prompt, then answer anyway -
 //         never force the rider to re-ask the whole question.
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'how far');
   spoken.length = 0;
   await m._forceFailure('no_transcript');
@@ -244,7 +268,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 // --- 13. the readback must be AUDIBLE, in ONE voice: the primary language.
 {
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
-  const { m, spoken } = harness({ confirm: true, primary: 'ta-IN' });
+  const { m, spoken } = harness({ confirm: 'always', primary: 'ta-IN' });
   await ask(m, 'வீட்டுக்கு எவ்வளவு தூரம்');
   const said = spoken.join(' | ');
   check('Tamil primary: readback repeats the Tamil words',
@@ -256,7 +280,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
   // readback must not be a silent half sentence - even with a Tamil voice
   // installed, because the readback no longer switches voices.
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'வீட்டுக்கு எவ்வளவு தூரம்');
   const said = spoken.join(' | ');
   check('English primary, Tamil words: asks a speakable question', /did you say that/i.test(said), said);
@@ -267,7 +291,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
   // Same question, but the phone has ONLY an English voice: repeating Tamil
   // through it is silence, so it must ask a speakable question instead.
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }];
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'வீட்டுக்கு எவ்வளவு தூரம்');
   const said = spoken.join(' | ');
   check('no Tamil voice -> still speaks something', /did you say/i.test(said), said);
@@ -278,7 +302,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // English is the common case and must be read back verbatim.
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'what is my next turn');
   const joined = spoken.join(' ');
   check('English readback repeats the words',
@@ -288,7 +312,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 // --- 14. MIXED-LANGUAGE readback: the whole sentence in ONE voice.
 {
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }, { lang: 'ta-IN', name: 'ta' }];
-  const { m, spoken } = harness({ confirm: true, primary: 'ta-IN' });
+  const { m, spoken } = harness({ confirm: 'always', primary: 'ta-IN' });
   await ask(m, 'Anna Salai வழியா');
   const said = spoken.join(' | ');
   check('mixed: English words are spoken', /Anna Salai/.test(said), said);
@@ -301,7 +325,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
   // Mixed, but the phone has NO Tamil voice: half the sentence would be
   // silent, so it must not read back a misleading fragment.
   globalThis.__voices = [{ lang: 'en-IN', name: 'en' }];
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'Anna Salai வழியா');
   const said = spoken.join(' | ');
   check('mixed, missing voice: no half sentence', !/Anna Salai/.test(said), said);
@@ -311,7 +335,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // Romanised code-mixing is Latin script: one run, English voice, audible.
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'innum evlo dooram');
   check('romanised Tanglish is read back verbatim',
     /innum evlo dooram/.test(spoken.join(' | ')), spoken.join(' | '));
@@ -319,7 +343,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 
 // --- 15. DISMISSALS must not loop (the reported bug).
 {
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   await ask(m, 'never mind');
   check('"never mind" is a cancellation, not a question',
     m.pendingReadback === null, String(m.pendingReadback));
@@ -327,7 +351,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // Say it repeatedly: the app must stop reopening the mic, not loop forever.
-  const { m, spoken } = harness({ confirm: true });
+  const { m, spoken } = harness({ confirm: 'always' });
   m.resolveText('never mind'); await settle();
   spoken.length = 0;
   m.resolveText('never mind'); await settle();
@@ -336,7 +360,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // Same for a plain "no", which was its own infinite loop.
-  const { m, spoken } = harness({ confirm: false });
+  const { m, spoken } = harness({ confirm: 'off' });
   m.resolveText('no'); await settle();
   spoken.length = 0;
   m.resolveText('no'); await settle();
@@ -345,7 +369,7 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // A dismissal must NOT poison the next real question.
-  const { m, spoken } = harness({ confirm: false });
+  const { m, spoken } = harness({ confirm: 'off' });
   m.resolveText('never mind'); await settle();
   spoken.length = 0;
   m.resolveText('how far'); await settle();
@@ -354,10 +378,51 @@ for (const word of ['இல்லை', 'नहीं', 'ಇಲ್ಲ']) {
 }
 {
   // Dismissal words inside a real question must not cancel it.
-  const { m, spoken } = harness({ confirm: false });
+  const { m, spoken } = harness({ confirm: 'off' });
   m.resolveText('never mind the flyover where do i turn'); await settle();
   check('dismissal word inside a question does not cancel',
     !/ask again|tap when you need me/i.test(spoken.join(' | ')), spoken.join(' | '));
+}
+
+// --- readback modes --------------------------------------------------------
+// The default a rider actually runs on. The complaint that produced it: with
+// 'always', every single turn cost a "Did you say ...?" and a yes - roughly
+// triple the time to an answer, for questions the matcher had already matched
+// perfectly. 'unsure' spends that cost only where there is genuine doubt.
+console.log('\nReadback modes\n');
+{
+  const { m, spoken } = harness({ confirm: 'unsure' });
+  await ask(m, 'how far');
+  check('unsure: a phrase the matcher knows is NOT read back',
+    !/did you say/i.test(spoken.join(' | ')), spoken.join(' | '));
+  check('unsure: it is answered straight away',
+    /Trip:/.test(spoken.join(' | ')), spoken.join(' | '));
+  check('unsure: nothing left pending', m.pendingReadback === null, String(m.pendingReadback));
+}
+{
+  // Gibberish the local matcher cannot score. THIS is where a readback earns
+  // its keep - the alternative is escalating a misheard phrase to the model
+  // and answering a question the rider never asked.
+  const { m, spoken } = harness({ confirm: 'unsure' });
+  await ask(m, 'wokka bokka zimmer plonk');
+  check('unsure: an unrecognised phrase IS read back',
+    /did you say/i.test(spoken.join(' | ')), spoken.join(' | '));
+  check('unsure: it is not answered yet',
+    !/Trip:|Next turn:/.test(spoken.join(' | ')), spoken.join(' | '));
+}
+{
+  const { m, spoken } = harness({ confirm: 'off' });
+  await ask(m, 'wokka bokka zimmer plonk');
+  check('off: even an unrecognised phrase is never read back',
+    !/did you say/i.test(spoken.join(' | ')), spoken.join(' | '));
+}
+{
+  // Old stored settings were booleans. They must still mean something sane
+  // rather than silently disabling confirmation.
+  const { m, spoken } = harness({ confirm: true });
+  await ask(m, 'how far');
+  check('legacy true behaves as unsure, not always',
+    !/did you say/i.test(spoken.join(' | ')), spoken.join(' | '));
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);

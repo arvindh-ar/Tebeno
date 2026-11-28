@@ -148,7 +148,12 @@ function Heard({ transcript, answer, state, engine, highway, confirming, explain
           transcript ? 'text-white' : 'text-zinc-600'
         }`}
       >
-        {transcript || (listening ? '…' : thinking ? 'Transcribing…' : 'Nothing yet')}
+        {/* "Transcribing…" used to show here, and it was a lie in two
+            directions: it appeared while the browser transcriber was still
+            LISTENING, and it kept appearing while the app was routing an
+            intent, which is not transcription at all. The mic is closed in
+            this state now, so the honest word is the one on the status chip. */}
+        {transcript || (listening ? '…' : thinking ? 'Thinking…' : 'Nothing yet')}
       </p>
 
       {explain && engine && transcript && !confirming ? (

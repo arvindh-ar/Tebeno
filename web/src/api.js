@@ -108,6 +108,51 @@ export async function resolveIntent({ transcript, tool, args, tripContext, conte
   }
 }
 
+/**
+ * Deadline for the yes/no classifier.
+ *
+ * Measured against the live endpoint, four ambiguous replies: 2516, 3144,
+ * 3156 and 3620 ms. That is slower than it looks like it should be - the
+ * model returns one word - but thinking_level 'minimal' is already set, so
+ * this is the floor for a flash-lite round trip from here.
+ *
+ * It was 2500 first, which would have timed out three of those four and
+ * turned correct answers into "unclear". Set above the measured spread
+ * instead. The cost only lands on replies the word list could not decide,
+ * which are rare: "yes", "aama", "seri", "haan", "illa" and the rest never
+ * reach the network at all.
+ */
+export const CONFIRM_DEADLINE_MS = 4500;
+
+/**
+ * Ask the model whether a reply meant yes or no.
+ *
+ * Called ONLY when the client's own word list could not decide. The list
+ * cannot cover every way an Indian rider says yes ("aama", "seri", "haan",
+ * "houdu", "theek hai") or no ("illa", "nahi", "alla"), so anything ambiguous
+ * is decided by a model that understands the language.
+ *
+ * Never throws for the caller's purposes beyond a network failure - the
+ * endpoint answers `unclear` rather than erroring when no key is set.
+ *
+ * @returns {Promise<{answer:'yes'|'no'|'unclear'}>}
+ */
+export async function confirmYesNo(transcript, opts = {}) {
+  const d = withDeadline(opts.signal, opts.deadlineMs ?? CONFIRM_DEADLINE_MS);
+  try {
+    return await asJson(
+      await fetch(`${BASE}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript }),
+        signal: d.signal,
+      })
+    );
+  } finally {
+    d.done();
+  }
+}
+
 /** Geocode an address for the saved-places setup screen (FR-29). */
 export async function geocode(q, signal) {
   return asJson(await fetch(`${BASE}/geocode?q=${encodeURIComponent(q)}`, { signal }));

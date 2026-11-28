@@ -11,8 +11,15 @@
 # phrasings the local matcher does not know) report that they are unavailable
 # instead of failing.
 #
-# To enable those two paths, either create server/.env from
-# server/.env.example, or export the key before starting:
+# To enable those two paths, put the key in a `.env` file IN THIS FOLDER -
+# next to this docker-compose.yml, NOT in server/:
+#
+#     cp .env.example .env        # then edit GEMINI_API_KEY=
+#
+# The location matters. docker compose reads only the .env sitting beside
+# docker-compose.yml, and .dockerignore keeps server/.env out of the image, so
+# a key placed in server/.env is silently ignored here even though it works
+# under `npm run dev`. Exporting the variable works too:
 #
 #     GEMINI_API_KEY=your_key docker compose up --build
 
@@ -38,7 +45,7 @@ services:
       - osm-cache:/app/.cache
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8787/health"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8787/health"]
       interval: 15s
       timeout: 3s
       retries: 3
