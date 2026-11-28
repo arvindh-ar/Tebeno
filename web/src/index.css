@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+/*
+ * Riding Mode is dark by mandate, not by preference (FR-01): a bright screen
+ * on a handlebar at night is itself a hazard, and the whole point of this app
+ * is that the rider should not be looking at it.
+ */
+:root {
+  color-scheme: dark;
+  --bg: #09090b;
+  --panel: #18181b;
+  --line: #27272a;
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --accent: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* A rider wearing gloves must never select text by accident. */
+.no-select { user-select: none; -webkit-user-select: none; }
+
+/* Pulse while listening - the only animation in Riding Mode. */
+@keyframes listenPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); }
+  50%      { box-shadow: 0 0 0 22px rgba(34, 197, 94, 0); }
+}
+.listening { animation: listenPulse 1.4s ease-out infinite; }
+
+/* Waiting on a yes/no. Blue, not green: a different colour as well as a
+   different rhythm, so it is not mistaken for ordinary listening. */
+@keyframes confirmPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); }
+  50%      { box-shadow: 0 0 0 14px rgba(56, 189, 248, 0); }
+}
+.confirm-pulse { animation: confirmPulse 1.1s ease-out infinite; }
+
+/* Hint bubbles fade in rather than snapping, so one appearing mid-ride is
+   not mistaken for a new alert. */
+@keyframes hintIn {
+  from { opacity: 0; transform: translateY(-3px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.hint-pop { animation: hintIn 160ms ease-out both; }
+
+/* The next-turn marker pulses while the app is speaking about it. This is the
+   voice/map sync made visible - the one thing an audience cannot otherwise
+   verify by listening. */
+@keyframes turnPulse {
+  0%, 100% { r: 8; opacity: 1; }
+  50%      { r: 15; opacity: 0.55; }
+}
+.turn-pulse { animation: turnPulse 0.9s ease-in-out infinite; }
+
+/* Leaflet draws on a light canvas by default; keep the demo dark. */
+.leaflet-container { background: #18181b; }
+
+/* When the map is flipped so the destination is at the top, counter-rotate
+   everything that is text so it stays readable. Street names inside the tile
+   images cannot be fixed this way - they are pixels, not elements. */
+.map-flipped .leaflet-control-container,
+.map-flipped .leaflet-tooltip {
+  transform: rotate(180deg);
+}
+.leaflet-control-attribution {
+  background: rgba(24, 24, 27, 0.85) !important;
+  color: #a1a1aa !important;
+  font-size: 10px !important;
+}
+.leaflet-control-attribution a { color: #d4d4d8 !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .listening,
+  .confirm-pulse,
+  .turn-pulse,
+  .hint-pop { animation: none; }
+}

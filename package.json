@@ -1,0 +1,19 @@
+{
+  "name": "rider-copilot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Voice-first navigation co-pilot for Indian two-wheeler gig riders",
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:web": "npm --prefix web run dev",
+    "install:all": "npm install && npm --prefix server install && npm --prefix web install",
+    "probe": "node server/scripts/probe.mjs",
+    "warm": "node server/scripts/warmCache.mjs",
+    "latency": "node server/scripts/latencyProbe.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}

@@ -1,0 +1,58 @@
+# Rider Co-Pilot - one command to start everything:
+#
+#     docker compose up --build
+#
+# Then open http://localhost:5173
+#
+# NO API KEY IS REQUIRED. The app starts and the main screen works without
+# one: the local intent matcher, all six tools, OSRM routing and the Web
+# Speech fallback all run with no key at all. The UI shows "key not set" and
+# the two Gemini-backed paths (speech-to-text, and the model fallback for
+# phrasings the local matcher does not know) report that they are unavailable
+# instead of failing.
+#
+# To enable those two paths, either create server/.env from
+# server/.env.example, or export the key before starting:
+#
+#     GEMINI_API_KEY=your_key docker compose up --build
+
+services:
+  server:
+    build: ./server
+    # Published so you can curl it directly; the web container reaches it by
+    # service name, not through this port.
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      # Empty is fine and is the default. A real environment variable wins
+      # over server/.env, so CI can inject one without editing any file.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      # nginx proxies same-origin, so no cross-origin requests are expected.
+      # Kept permissive only so `curl` and a phone on the LAN also work.
+      CORS_ORIGIN: "*"
+      OVERPASS_BASE: "https://overpass.openstreetmap.fr/api/interpreter"
+    volumes:
+      # Keeps the OSM disk cache across restarts, so repeated demos do not
+      # re-fetch the same route from a rate-limited public server (NFR-09).
+      - osm-cache:/app/.cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8787/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  web:
+    build: ./web
+    # 5173 matches the dev-server port, so every URL in the docs works either
+    # way: http://localhost:5173/?route=airport&start=0.7
+    ports:
+      - "5173:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  osm-cache:

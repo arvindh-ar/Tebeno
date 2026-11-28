@@ -1,0 +1,18 @@
+node_modules/
+dist/
+build/
+.DS_Store
+
+# Secrets - NFR-11: no API key may ever reach the repo or the front-end bundle
+.env
+.env.local
+server/.env
+server/.env.local
+web/.env
+web/.env.local
+
+# Runtime caches and rider data
+server/.cache/
+*.log
+clips/
+exports/

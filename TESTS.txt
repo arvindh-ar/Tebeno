@@ -1,0 +1,779 @@
+===============================================================================
+ RIDER CO-PILOT - EVERYTHING YOU CAN TEST
+===============================================================================
+
+ Four kinds of test, fastest first:
+
+   1. Automated suites ..... no browser, no mic. Run these first, always.
+   2. Backend checks ....... curl. Proves the server without the UI.
+   3. Browser + voice ...... the UI, the indicators, the confirmation flow,
+                             and what to say out loud. Scenario by scenario.
+   4. Fallback rehearsals .. break it on purpose, before demo day does.
+
+ A longer spoken protocol, with ~60 cases and a per-FR column, is in
+ docs/voice-test-cases.md. Section 3 here is the short version you can work
+ through in one sitting.
+
+ If something is broken, 1 and 2 tell you where before you waste time in 3.
+
+ Sections 3 and 4 are written as SCENARIO / SAY / EXPECT - the state to put
+ the app in, the exact words to speak, and what must come back. Read the SAY
+ column literally; it is the phrasing the app was built and tested against.
+
+ Last measured: 2026-11-28. Numbers below are what we actually got, so a
+ different number is a finding, not a rounding error.
+
+
+===============================================================================
+ 0. START EVERYTHING
+===============================================================================
+
+ Docker, one command, no key needed:
+
+   docker compose up --build        then open http://localhost:5173
+
+ Or without Docker:
+
+   npm run install:all        # once
+   npm run warm               # once - fills the OSM disk cache
+   npm run dev                # server :8787, web :5173
+
+ ONE `npm run dev` AT A TIME. Three were running at once on 2026-11-27 and the
+ app was served by a mismatched pair - backend from one, frontend from another.
+ Symptom is `EADDRINUSE: address already in use :::8787`.
+
+ To see what is running and kill only this project:
+
+   netstat -ano | grep LISTENING | grep -E ":8787|:5173"
+   powershell "Stop-Process -Id <pid> -Force"
+
+ Never `Get-Process node | Stop-Process` - that kills every Node process on the
+ machine, including anything unrelated you have open.
+
+ AFTER EDITING server/.env YOU MUST FULLY RESTART (Ctrl+C, then npm run dev).
+ `node --env-file --watch` parses .env ONCE in the watcher process; a
+ watch-restart reloads code but inherits the old environment. Check which
+ mirror is live with:
+
+   curl -s http://localhost:8787/health
+
+ and read `overpass.base`. This exact trap cost an hour on 2026-11-28.
+
+
+===============================================================================
+ 0b. CHOOSING A ROUTE AND A STARTING POINT
+===============================================================================
+
+ Launch straight into what you want to test:
+
+   http://localhost:5173/?route=airport&start=0.7&speed=45
+
+   route=<id>   one of the ids below (demo panel -> Route also picks it)
+   start=0.7    70% along the route
+   start=4km    4 km along it   (also: start=900m, start=4000)
+   speed=45     initial km/h, so you can open straight in Highway Mode
+
+ A typo is ignored rather than fatal - an unknown route id falls back to the
+ default, so a bad URL never leaves a judge looking at a blank screen.
+
+ Everything above is also adjustable live in the demo panel, no reload needed
+ for position or speed:
+   Route     dropdown (reloads, so ?start= applies cleanly)
+   Position  scrubber + Start / 25% / Halfway / Near drop buttons
+   Speed     slider
+   show map  toggle
+
+ curl -s http://localhost:8787/routes     lists them with what each exercises
+
+   ID          KM    ROUTE                              WHAT IT EXERCISES
+   demo         9.5  Nungambakkam > T.Nagar > Guindy    the SRS scenario; FR-27
+                                                        follow-up needs its mid stop
+   airport     13.7  T.Nagar > Guindy > Airport         LIVE flyovers, real highway
+                                                        speeds on GST Road
+   omr         25.6  Velachery > Thoraipakkam > Siruseri long distances, ETA over
+                                                        30 min, Velachery flyover
+   citydense   10.6  Mylapore > Marina > Nungambakkam   metre-scale distances and
+                                                        turns every few hundred m
+   west         9.2  Koyambedu > Porur                  long gaps between turns
+
+ WHY THE STARTING POINT MATTERS
+
+ It is not cosmetic. Measured along the airport route with live Overpass:
+
+   start=0.1   1.4 km   North Usman Road Flyover
+   start=0.3   4.1 km   level - Anna Salai
+   start=0.5   6.9 km   level - Race Course Interior Road
+   start=0.7   9.6 km   Kathipara Interchange Flyover
+
+ So "should I take the flyover?" - the flagship question - only has a real
+ answer at some positions. At start=0 you are nowhere near one, and you would
+ have to watch the simulation drive for minutes to reach it.
+
+ Use starting points for:
+   flyover demos        ?route=airport&start=0.7   (Kathipara, live OSM tags)
+                        ?route=airport&start=0.1   (North Usman Road)
+   metres vs kilometres ?route=citydense&start=0.95
+                        near the drop the reply switches to metres, which is a
+                        different code path AND the one the 15-word cap used to
+                        truncate into "...in 340."
+   long ETAs            ?route=omr&start=0.1       (over 30 minutes remaining)
+   highway mode         ?route=airport&start=0.6&speed=75
+   arrival behaviour    any route with start=0.98
+
+===============================================================================
+ 1. AUTOMATED SUITES
+===============================================================================
+
+ Run all three. The second and third need the server up.
+
+ ---------------------------------------------------------------------------
+ 1.1  node web/scripts/testMatcher.mjs        expect 53/53 + 22 native checks
+ ---------------------------------------------------------------------------
+ Intent accuracy across English, Tanglish, Hinglish, Kanglish, plus cancel /
+ confirm words and Unicode script detection. No network at all.
+
+ It prints TWO totals and both gate the exit code:
+   "Local matcher: 41/41"                 the CASES table
+   "22 native-script ... checks passed"   cancel/confirm in Tamil, Hindi,
+                                          Kannada script, plus 3 questions
+                                          that CONTAIN a dismissal word and
+                                          must NOT be cancelled
+
+ This is the NFR-03 number (>=95% stationary). Add real rider phrases here as
+ you collect them - its pass rate IS the metric.
+
+ The last four cases are verbatim gemini-3.5-transcribe output rather than
+ hand-written phrases. One of them caught a real miss: a spoken "innum evlo
+ dooram" came back as "Enam evlo thooram" and scored 0.688 against a 0.72
+ floor. Add what the transcriber ACTUALLY returns, not what you meant to say.
+
+ ---------------------------------------------------------------------------
+ 1.2  node web/scripts/testEndToEnd.mjs                    expect 14/14
+ ---------------------------------------------------------------------------
+ Every demo chip through the real path: matcher -> backend -> spoken reply.
+ Asserts each reply opens with its echo prefix (FR-11) and is under 15 words
+ (NFR-07). Backend calls should be under ~110ms.
+
+ Two chips are MEANT to miss locally and escalate to Gemini - the pure Tamil
+ script one and "and the second stop". "escalate" is a pass, not a failure.
+
+ ---------------------------------------------------------------------------
+ 1.3  node web/scripts/testReadback.mjs                    expect 54/54
+ ---------------------------------------------------------------------------
+ The confirmation flow, driven through the real state machine. Covers:
+   - the question is read back and NOT answered until confirmed
+   - "yes" answers the original question, not the word "yes"
+   - yes in English, Tamil, Hindi, Kannada - romanised AND native script
+   - anything that is not a clear yes reopens listening, never guesses
+   - the Yes/No buttons (the only way to confirm a demo chip)
+   - re-clicking the same chip is not a confirmation
+   - silence re-prompts once, then answers anyway - never traps you
+   - mixed-script readback speaks each run in a voice that can say it
+   - a missing voice does not produce a half sentence
+
+ ---------------------------------------------------------------------------
+ 1.4  npm run latency                                      ~2.5-3.2s medians
+ ---------------------------------------------------------------------------
+ Where Gemini latency actually goes. RUN THIS ON THE DEMO NETWORK IN INDIA
+ before trusting any of it - everything so far was measured far from Google's
+ Indian edge.
+
+ Take 20 samples, not 3, and report p95 not just the median. One production
+ sample in six came back at 11.4 SECONDS. Medians hide that completely, and
+ NFR-01's 4000ms p95 does not survive it.
+
+ ---------------------------------------------------------------------------
+ 1.5  node web/scripts/traceReadback.mjs
+ ---------------------------------------------------------------------------
+ Not pass/fail. Prints the exact speechSynthesis call order during a readback,
+ with timings. Use it when speech is silent or cut off, to see whether
+ something cancelled it or it was never spoken at all.
+
+
+===============================================================================
+ 2. BACKEND CHECKS (curl)
+===============================================================================
+
+ ---------------------------------------------------------------------------
+ 2.1  Health
+ ---------------------------------------------------------------------------
+   curl -s http://localhost:8787/health
+
+ Check all of:
+   geminiKey        true            (false = no key in server/.env)
+   audioStrategy    inline          (inline avoids a Files API round trip)
+   configCasing     snake
+   overpass.base    overpass.openstreetmap.fr/...   NOT overpass-api.de
+   overpass.open    false           (true = breaker tripped, using scripts)
+
+ NOTE: overpass.consecutiveFailures resets to 0 on every restart. A 0 right
+ after a restart means "fresh", NOT "healthy". Judge health by `base` and by
+ whether flyover answers change (see 2.3).
+
+ ---------------------------------------------------------------------------
+ 2.2  All six tools
+ ---------------------------------------------------------------------------
+ Set this once:
+
+   B=http://localhost:8787
+   CTX='{"progressM":3000,"progressS":220,"speedKmh":42,"mode":"city","home":{"lat":12.9815,"lon":80.2180}}'
+
+ Then:
+
+   curl -s -X POST $B/intent -H 'Content-Type: application/json' \
+     --data-binary "{\"tool\":\"get_trip_metadata\",\"args\":{\"field\":\"fare\"},\"context\":$CTX}"
+
+ The parameter is `field`, NOT `aspect`, for get_trip_metadata and
+ get_route_alternatives. get_next_maneuver_details uses `aspect`. Passing the
+ wrong name silently returns the default answer rather than erroring, which
+ looks exactly like a broken tool.
+
+   TOOL                          ARGS                  EXPECTED
+   get_next_maneuver_details     aspect=turn           Next turn: Turn left onto Raghaviah Road in 340 meters
+   get_next_maneuver_details     aspect=flyover        Flyover: ...
+   get_trip_metadata             field=eta             Trip: 14 minutes to the drop
+   get_trip_metadata             field=distance        Trip: 6.5 kilometers to the drop
+   get_trip_metadata             field=traffic         Trip: moderate, 6 minutes extra
+   get_trip_metadata             field=fare            Trip: 86 rupees, 1.2x surge
+   get_trip_metadata             field=status          Trip: heading to the drop at Guindy
+   get_trip_metadata             field=all             Trip: 6.5 kilometers, 14 minutes to the drop
+   get_route_alternatives        (none)                Faster route: via Anna Salai saves 6 minutes. Reroute?
+   compare_destination_to_home   (none)                Distance home: 3.1 kilometers by road from the drop
+   get_local_time                (none)                Time: <clock>
+   get_local_time                includeArrival=true   Time: <clock>, reaching by <clock>
+   repeat_last_utterance         (none)                repeats, never overwrites
+
+ Every reply must open with its echo word and be under 15 words. Count them.
+
+ ---------------------------------------------------------------------------
+ 2.3  Overpass is LIVE, not scripted
+ ---------------------------------------------------------------------------
+ Call the flyover tool (2.2). Then look at the wording:
+
+   "Stay on the service road, do not take the flyover"   <- SCRIPTED fallback
+   "Stay at road level, no flyover in 340 meters"        <- LIVE OSM data
+
+ The scripted path cannot produce the second sentence. This is the only
+ reliable way to tell them apart - the failure counter will not tell you.
+
+ If you only ever see the scripted wording, check overpass.base in /health.
+
+ ---------------------------------------------------------------------------
+ 2.4  Routing and geocoding
+ ---------------------------------------------------------------------------
+   curl -s "$B/route"                       expect distanceM ~9525, 24 steps,
+                                            20 vocabulary terms
+   curl -s "$B/geocode?q=Velachery%20Chennai"
+                                            expect real lat/lon in Chennai
+
+ ---------------------------------------------------------------------------
+ 2.5  Speech to text, without a microphone
+ ---------------------------------------------------------------------------
+ Generate a spoken clip with Windows TTS, then post it. No mic needed:
+
+   powershell "Add-Type -AssemblyName System.Speech; \
+     $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+     $s.SetOutputToWaveFile('C:\temp\q.wav'); $s.Rate = -1; \
+     $s.Speak('what is my next turn'); $s.Dispose()"
+
+   curl -s -X POST $B/stt -F "audio=@C:/temp/q.wav;type=audio/wav"
+
+ Expect transcript + engine:gemini + latencyMs 3300-4100.
+
+ Worth trying: "how far is Nungambakkam from Velachery". Both place names
+ should come back spelled correctly - that is FR-09 custom vocabulary working.
+
+ ---------------------------------------------------------------------------
+ 2.6  Gemini escalation (indirect phrasing, no tool supplied)
+ ---------------------------------------------------------------------------
+   curl -s -X POST $B/intent -H 'Content-Type: application/json' \
+     --data-binary "{\"transcript\":\"will i make it before nine\",\"context\":$CTX}"
+
+ Expect it to choose get_local_time. Others worth trying:
+   "my drop is far away how much longer will this take"  -> get_trip_metadata
+   "is it worth taking this trip or should i head back"  -> compare_destination_to_home
+   "my bike is making a strange noise"                   -> NO navigation tool
+
+ The last one matters most. A confident wrong answer is worse than no answer.
+ Expect tool:null and lowConfidence:true - in the app that becomes "Say that
+ again?" rather than an invented turn instruction.
+
+ This FAILED when first tested on 2026-11-28: the router prompt said "Always
+ call exactly one tool", so out-of-scope questions came back as confident turn
+ instructions. Fixed. Re-test it after any change to ROUTER_SYSTEM.
+
+ These take ~3s. That is the API floor, not our code - see docs/api-notes.md.
+
+
+===============================================================================
+ 3. BROWSER AND VOICE CHECKS
+===============================================================================
+
+ Every check below is written the same way, so you never have to guess what to
+ do or what counts as a pass:
+
+   SCENARIO   the situation to put the app in (usually a URL or a slider)
+   SAY        exactly what to speak, word for word - or what to tap
+   EXPECT     what you must HEAR, and what you must SEE on screen
+
+ If the EXPECT column does not happen, that is a finding. "Close enough" is
+ not a pass: every answer must open with its echo word and stay under 15
+ words, because that is FR-11 and NFR-07.
+
+ Open http://localhost:5173 and TAP THE SCREEN ONCE. Browsers block audio
+ until a gesture; without it you get no chime and will think it is broken.
+
+ Keep the Telemetry tab open while you speak. It shows the transcript, the
+ matched tool and the method, which is how you tell which layer failed.
+
+ ---------------------------------------------------------------------------
+ 3.1  Check your voices FIRST - do this before any voice test
+ ---------------------------------------------------------------------------
+ SCENARIO  Demo panel -> Language -> "Voices on this device".
+ SAY       nothing; this one is read, not spoken.
+ EXPECT    a voice listed for BOTH your primary and secondary language.
+
+ If it warns that a language has no voice, replies in that language will be
+ SILENT - no error, just nothing. That single line explains most "it didn't
+ say anything" reports. Check it before anything else.
+
+ ---------------------------------------------------------------------------
+ 3.2  The six tools - one spoken command each
+ ---------------------------------------------------------------------------
+ SCENARIO  http://localhost:5173/?route=demo&start=0.3&speed=40
+           City Mode, moving, roughly a third of the way along the route.
+
+ Say each line with your hands off the screen. The answers are built from
+ live route data, so the road names and numbers will differ from the demo
+ scenario - what must match is the ECHO WORD and the SHAPE of the answer.
+
+   SAY                            EXPECT TO HEAR
+   "what is my next turn"         Next turn: <turn> onto <real Chennai road>
+                                  in <distance>
+   "should I take the flyover"    Flyover: ... over / under / stay at road
+                                  level / service road
+   "how far"                      Trip: <n> kilometers to the drop
+   "how long more"                Trip: <n> minutes to the drop
+   "what is my fare"              Trip: <n> rupees, <n>x surge
+   "how is the traffic"           Trip: <level>, <n> minutes extra
+   "how far is this from home"    Distance home: <n> kilometers by road from
+                                  the drop
+   "what time is it"              Time: <clock time>
+   "when will I reach"            Time: <clock>, reaching by <clock>
+   "is there a faster way"        Faster route: via <road> saves <n> minutes.
+                                  Reroute?
+   "say again"                    repeats the previous answer, word for word
+
+ EXPECT ALSO  every reply opens with its echo word and is under 15 words.
+              Count them on at least three of these.
+
+ THE ONE PEOPLE GET WRONG: say "say again" TWICE in a row. The second must
+ repeat the same answer, not "Nothing to repeat yet". Repeat must never
+ overwrite what it repeats.
+
+ ---------------------------------------------------------------------------
+ 3.3  Code-mixed speech - the test that actually matters
+ ---------------------------------------------------------------------------
+ SCENARIO  same as 3.2. Clean English proves very little about a rider in
+           Chennai, so do not stop at 3.2.
+
+   SAY                          LANGUAGE    EXPECT TO HEAR
+   "innum evlo dooram"          Tanglish    Trip: <n> kilometers ...
+   "thirupu enga"               Tanglish    Next turn: ...
+   "flyover melaya keelaya"     Tanglish    Flyover: ...
+   "veetukku evlo dooram"       Tanglish    Distance home: ...
+   "marubadiyum sollu"          Tanglish    repeats the last answer
+   "kitna door hai"             Hinglish    Trip: <n> kilometers ...
+   "agla turn kahan"            Hinglish    Next turn: ...
+   "ghar se kitna door"         Hinglish    Distance home: ...
+   "dusra rasta hai kya"        Hinglish    Faster route: ... Reroute?
+   "phir se bolo"               Hinglish    repeats the last answer
+   "munde elli tirugodu"        Kanglish    Next turn: ...
+   "manege estu doora"          Kanglish    Distance home: ...
+   "matte helu"                 Kanglish    repeats the last answer
+
+ IF ONE FAILS, read the transcript in the Telemetry tab BEFORE blaming the
+ matcher. Usually the transcriber mis-heard the word - a different bug with a
+ different fix. "innum evlo dooram" came back from /stt as "Enam evlo
+ thooram" and missed on that. The fix was to add what the transcriber
+ ACTUALLY returns to the phrase table, not to say it more clearly. A rider
+ will not say it more clearly.
+
+ ---------------------------------------------------------------------------
+ 3.4  The flyover question, on a real flyover
+ ---------------------------------------------------------------------------
+ SCENARIO  http://localhost:5173/?route=airport&start=0.7
+           This is 9.6 km along, right at the Kathipara Interchange.
+ SAY       "should I take the flyover"
+ EXPECT    an answer naming a real structure, e.g.
+             "Flyover: Kathipara Interchange Flyover, stay at road level"
+           and the blue NEXT TURN marker sitting on that interchange.
+
+ THEN      http://localhost:5173/?route=airport&start=0.3
+ SAY       the same words again.
+ EXPECT    a DIFFERENT answer - level road, no flyover. If the wording never
+           changes between these two, Overpass is not live; check
+           overpass.base in /health (section 2.1) and re-read 2.3.
+
+ WHY THE START POINT MATTERS: at start=0 you are nowhere near a flyover, and
+ the flagship question has nothing to answer. See section 0b.
+
+ ---------------------------------------------------------------------------
+ 3.5  Metres instead of kilometres, near the drop
+ ---------------------------------------------------------------------------
+ SCENARIO  http://localhost:5173/?route=citydense&start=0.95
+ SAY       "how far"
+ EXPECT    an answer in METRES, not "0.3 kilometers" - a different code path,
+           and the one the 15-word cap used to truncate into "...in 340."
+ THEN      scrub to the very end (Near drop) and SAY "what is my next turn"
+ EXPECT    "Arriving at the drop" - NOT "Arrive at destination in 0 meters".
+           A distance under 15 m must be spoken as "now", never as "0 meters".
+
+ ---------------------------------------------------------------------------
+ 3.6  Voice and map in sync (demo panel -> show map)
+ ---------------------------------------------------------------------------
+ The map is for the AUDIENCE, not the rider - the product's whole argument is
+ that the rider should not look at it. It exists so a judge can check the
+ spoken answer against reality.
+
+   grey line      the route            green line   where you have been
+   green dot      you                  amber ring   the drop
+   blue dot       the NEXT TURN        pulsing blue the app is speaking about it
+
+ SCENARIO  show map on; scrub the position to just BEFORE a turn.
+ SAY       "what is my next turn"
+ EXPECT    the blue marker pulses while the answer is spoken, and the road it
+           names is the road the blue marker is standing on.
+
+ If the marker is not where the spoken instruction says, that is a real bug
+ worth reporting - it is the one thing the map is here to catch.
+
+ Tiles come from OpenStreetMap and attribution is shown. Do not remove it.
+
+ ---------------------------------------------------------------------------
+ 3.7  Indicators say what they mean
+ ---------------------------------------------------------------------------
+ SCENARIO  "explain indicators" on (the default). Ask anything and watch the
+           top of the screen through a whole turn.
+ EXPECT    each indicator appears AND states what it means, in this order:
+
+   City / Highway Safety badge      mode, and whether voice works
+   Ready -> Listening -> Thinking -> Speaking
+   Say yes or no (blue, pulsing)    waiting on your confirmation
+   mic level bar                    a flat bar means the mic is not hearing you
+   Gemini / Web Speech / Demo chip  which engine produced the transcript
+
+ THE ENGINE BADGE IS THE ONE TO WATCH. The FR-08 fallback is otherwise
+ invisible - you would get a normal answer with no sign Gemini had dropped
+ out and the browser had taken over.
+
+ ---------------------------------------------------------------------------
+ 3.8  Confirmation readback (on by default)
+ ---------------------------------------------------------------------------
+ SCENARIO  demo panel -> Voice -> "confirm before answering" ticked.
+ SAY       "what is my next turn"
+ EXPECT    ALL of, and NO answer yet:
+             - a rising three-tone chime (different from the listening chime:
+               that one means "ask me something", this one means "answer me")
+             - spoken "Did you say: what is my next turn?"
+             - a blue pulsing panel repeating your question in large type
+             - the status badge reads "Say yes or no"
+             - big Yes / No buttons replacing Tap to Speak
+
+ Then, from that state:
+
+   SAY / DO                     EXPECT
+   "yes"                        now it answers the ORIGINAL question
+   "correct" / "right"          same - all of these confirm
+   "sari" / "aamaam"            same (Tamil)
+   "haan" / "theek hai"         same (Hindi)
+   "howdu"                      same (Kannada)
+   tap the on-screen Yes        same as saying yes
+   something unrelated          does NOT answer; "Okay, ask again", reopens
+   "say again"                  must NOT repeat the readback - it is not a
+                                stored answer
+   stay silent                  "Yes or no?" ONCE, then it answers anyway
+   click the same chip again    NOT a confirmation; must not answer
+   untick the flag, ask again   answers immediately, no readback
+
+ THE SILENT CASE IS THE IMPORTANT ONE. Being unable to confirm must never
+ cost you the whole question.
+
+ ASK A DIFFERENT QUESTION after confirming one: expect a FRESH readback, not
+ your words swallowed as a yes or no.
+
+ It roughly TRIPLES time to answer - ask, hear the readback, confirm, hear
+ the answer. That is the trade. Untick the flag to demo the fast path; the
+ echo ("Next turn: ...") still confirms what was understood.
+
+ ---------------------------------------------------------------------------
+ 3.9  Mixed-language readback
+ ---------------------------------------------------------------------------
+ SCENARIO  primary English, secondary Tamil, confirmation on.
+ SAY       a code-mixed question, e.g. "flyover melaya keelaya"
+ EXPECT    the readback speaks each language run in a voice that can say it -
+           not one flat English voice mangling the Tamil, and not half a
+           sentence trailing into silence.
+ THEN      confirm in the OTHER language ("sari" to an English readback).
+ EXPECT    accepted. A rider whose own-language "yes" is ignored has to
+           re-ask the whole question, which defeats the feature.
+
+ ---------------------------------------------------------------------------
+ 3.10  Highway Safety Mode
+ ---------------------------------------------------------------------------
+   DO                           EXPECT
+   slide speed to 75            badge flips to Highway Safety, the voice
+                                button disappears, three big buttons appear
+   tap "Next Turn?"             answers in well under a second - no mic,
+                                no model call
+   tap "Flyover / Under?"       answers immediately
+   try to TALK to it            nothing happens; speech is off above 70
+   slide to 65                  STAYS in Highway Mode (hysteresis)
+   slide to 55                  drops back to City Mode
+   wobble 55/75/62/68/58        must NOT flicker
+
+ Flickering buttons at speed are a hazard in themselves.
+
+ ---------------------------------------------------------------------------
+ 3.11  Safety alerts interrupt
+ ---------------------------------------------------------------------------
+ SCENARIO  City Mode, demo panel alert chips visible.
+ SAY       "what is my next turn", then fire a Speed breaker alert WHILE the
+           answer is still being spoken.
+ EXPECT    the answer stops INSTANTLY and the alert plays within 500 ms.
+ THEN SAY  "say again"
+ EXPECT    it repeats the ALERT, not the turn.
+ REPEAT    with Sharp turn / Accident zone / Police check.
+
+ Time it with the telemetry ms column. "Sounds fast" is not a measurement.
+
+ ---------------------------------------------------------------------------
+ 3.12  Failure paths - what happens when it does NOT understand
+ ---------------------------------------------------------------------------
+   SAY / DO                     EXPECT
+   tap to speak, say nothing    a chime, then it stops QUIETLY. No error
+   for 5 seconds                spoken - silence is not a fault
+   mumble something             "Say that again?" then it listens again
+   unintelligible
+   mumble twice in a row        the SECOND time it stops asking and speaks
+                                the next turn unprompted, with no tap from
+                                you: "Didn't catch that. Next turn: ..."
+   say "no" mid-answer          stops instantly, "Okay, ask again", reopens
+   say "illa" / "nahi"          same
+   mid-answer
+   "no left turn is not there"  must NOT cancel - "no" inside a sentence is
+                                not a cancellation
+
+ The four failure chips drive the same paths without a mic: 5s silence, low
+ confidence, no transcript, Gemini quota (which must fall back to Web Speech).
+
+ Watch consecutiveFailures go 1 -> 2 -> 0. A rider at 50 km/h stuck in a "say
+ that again?" loop is the failure mode this whole product exists to avoid.
+
+ ---------------------------------------------------------------------------
+ 3.13  Dismissals must let you go
+ ---------------------------------------------------------------------------
+   SAY                          EXPECT
+   "never mind"                 treated as a cancellation and it goes quiet.
+                                NOT read back to you as a question
+   "forget it" / "leave it"     same
+   "nothing" / "rehne do"       same
+   "vittudu"                    same
+   any of these TWICE in a row  first: "Okay, ask again"
+                                second: "Okay. Tap when you need me." and the
+                                mic CLOSES
+   "no" twice in a row          same
+   then a normal question       works again - the counter is reset
+   "never mind the flyover      must NOT cancel; it is a question and must be
+    where do i turn"            answered
+
+ NATIVE SCRIPT - say any of these, or paste them into the transcript box:
+   ta:  இல்லை  வேண்டாம்  விட்டுடு  ஒண்ணும் இல்ல  பரவாயில்லை  நிறுத்து
+   hi:  नहीं  रहने दो  कुछ नहीं  छोड़ दो  कोई बात नहीं  रुको  बस
+   kn:  ಇಲ್ಲ  ಬೇಡ  ಬಿಟ್ಟು ಬಿಡು  ಏನೂ ಇಲ್ಲ  ನಿಲ್ಲಿಸು  ಸಾಕು
+ EXPECT  each one cancels, and the mic closes after the second.
+
+ AND A DISMISSAL WORD INSIDE A QUESTION MUST NOT CANCEL IT:
+   SAY  இல்லை அடுத்த திருப்பம் எங்கே     EXPECT  Next turn: ...
+   SAY  नहीं अगला मोड़ कहाँ है          EXPECT  Next turn: ...
+
+ Before 2026-11-28 both of these looped forever. "never mind" was read back
+ as a question, and every escape phrase was itself dismissed - the rider
+ could not leave by speaking. Neither path counted as a failure, so FR-20's
+ two-strike rule never fired.
+
+ KNOWN AMBIGUITY, LEFT AS IS: "its ok" counts as a CONFIRMATION, not a
+ dismissal, because "ok" is a yes word. If you mean "never mind", say that.
+
+ ---------------------------------------------------------------------------
+ 3.14  Phrasings the offline list does not know (escalation)
+ ---------------------------------------------------------------------------
+ SCENARIO  a key in server/.env, City Mode. These are MEANT to miss the
+           phrase table and go to the model. Expect ~3s and matchMethod
+           "gemini" in the Telemetry tab.
+
+   SAY                                          EXPECT
+   "my drop is far away how much longer         Trip: <n> minutes ...
+    will this take"
+   "is it worth taking this trip or should      Distance home: ...
+    i head back"
+   "will i make it before nine"                 Time: ...
+   "what road am i turning onto next"           Next turn: ...
+   "my bike is making a strange noise"          NO navigation answer -
+                                                "Say that again?"
+
+ THE LAST ONE MATTERS MOST. A confident wrong answer is worse than no
+ answer. It failed when first tested on 2026-11-28, because the router prompt
+ said "always call exactly one tool" - so an out-of-scope question came back
+ as a confident turn instruction. Re-test it after any ROUTER_SYSTEM change.
+
+ FOLLOW-UP CONTEXT:
+ SAY   "what is my next turn", then "and the second stop"
+ EXPECT  the second answer makes sense as a continuation.
+ THEN    press New Trip and say "and the second stop" again
+ EXPECT  it no longer resolves - context is cleared.
+
+ ---------------------------------------------------------------------------
+ 3.15  Saved places and home
+ ---------------------------------------------------------------------------
+   DO                           EXPECT
+   open Places at 40 km/h       editing is BLOCKED while moving
+   set speed 0, set Home        saves
+   SAY "how far is this         Distance home: <n> kilometers BY ROAD from
+   from home"                   the drop - a road distance, not a straight line
+   add 3 extra places,          the fourth is refused
+   try a fourth
+   export the telemetry CSV     no Home coordinates, no trip context anywhere
+
+
+===============================================================================
+ 4. FALLBACK REHEARSALS - DO THESE BEFORE DEMO DAY
+===============================================================================
+
+ Same format: break something on purpose, then say a question you already
+ know the answer to, so the only variable is the failure you introduced.
+
+   SCENARIO                     SAY                      EXPECT
+   stop the backend             "what is my next turn"   still answers, via
+   (Ctrl+C the server)                                   Web Speech. NO
+                                                         spoken error, and
+                                                         the engine badge
+                                                         reads "Web Speech"
+   blank GEMINI_API_KEY,        "how far"                Trip: <n> kilometers
+   full restart                 then "thirupu enga"      Next turn: ...
+                                                         - the local matcher
+                                                         still answers every
+                                                         phrasing in 3.2
+                                                         and 3.3
+   turn Wi-Fi off mid-ride      "how long more"          degrades quietly and
+   for 30 seconds                                        the cached route
+                                                         still answers
+   ask a 3.14 question ~20      any one of them          NO answer ever takes
+   times in a row                                        longer than ~6s -
+                                                         the deadline caps it
+
+ These are the demo-day insurance. If Gemini rate-limits you during judging,
+ this is what saves it. Rehearse them, do not assume them.
+
+
+===============================================================================
+ 4b. IT MUST RUN WITH NO API KEY
+===============================================================================
+
+ Pass/fail for the hackathon submission, so test it exactly:
+
+   mv server/.env server/.env.keep      # pretend to be a fresh clone
+   docker compose up --build            # or: npm run dev
+
+ Expected, all verified 2026-11-28:
+   - the server BOOTS and logs "Gemini key: not set (OPTIONAL ...)"
+   - /health returns geminiKey: false
+   - the main screen renders, with an amber "key not set" banner
+   - all six tools answer normally
+   - /route returns real OSRM data
+   - /stt returns HTTP 503 {"fallback":"webspeech"} - NOT a crash
+   - /intent escalation returns lowConfidence - NOT a crash
+   - node web/scripts/testEndToEnd.mjs still passes 14/14
+
+ WHAT IS ACTUALLY LOST WITHOUT A KEY (only these two):
+
+   Gemini speech-to-text   -> the browser's Web Speech API transcribes instead.
+                              Worse with Chennai place names and code-mixed
+                              speech, because it has no custom vocabulary.
+   Model escalation        -> phrasings outside the offline list are not
+                              understood. The ~53 known phrasings, in English,
+                              Tanglish, Hinglish, Kanglish AND native script,
+                              all still work.
+
+ Everything else is unaffected: all six tools, OSRM routing, Overpass flyovers,
+ the map, Highway Mode, alerts, saved places, telemetry.
+
+ WHERE THE APP SAYS SO:
+   - boot log           "Gemini key: not set (OPTIONAL - runs fine without it)"
+   - main screen        amber banner naming what still works
+   - at the moment it   amber "API KEY NOT SET" box under the mic bar, with the
+     actually matters   specific reason:
+                          after a browser-transcribed answer, or
+                          after an unknown phrasing, or
+                          if the browser ALSO has no speech recognition
+   - engine badge       "Web Speech" instead of "Gemini" on the transcript
+   - demo panel         Telemetry tab shows NO KEY
+
+ TEST THE IN-THE-MOMENT MESSAGE, with no key:
+
+   SAY     "how far"            (a phrasing the offline list knows)
+   EXPECT  Trip: <n> kilometers to the drop - a normal answer, no fuss
+
+   SAY     "is it worth taking this trip or should i head back"
+           (deliberately unusual, so it needs the model)
+   EXPECT  it says the phrasing is not in the offline list and the fallback
+           needs a key - NOT just "Say that again?", which would blame you
+           for its own missing configuration.
+
+   mv server/.env.keep server/.env      # put it back
+
+ The trap this guards against: the start script used to be
+ `node --env-file=.env ...`, which HARD FAILS when the file is missing. .env
+ is gitignored, so a fresh clone had none and the app would not start at all.
+ Env loading now lives in server/src/config.js and carries on quietly when
+ there is no file. Do not put --env-file back.
+
+===============================================================================
+ 5. PRIVACY CHECKS (pass/fail, SRS section 8 + NFR-11)
+===============================================================================
+
+   npm --prefix web run build
+   grep -r "$(grep '^GEMINI_API_KEY=' server/.env | cut -d= -f2-)" web/dist/
+       -> MUST find nothing
+
+   grep -rl "generativelanguage\|googleapis" web/dist/
+       -> MUST find nothing
+
+   Export the telemetry CSV and open it
+       -> no Home coordinates, no trip context anywhere
+
+ Also confirm by inspection: audio is recorded only inside a push-to-talk
+ window (never continuously), so pillion conversation is not captured.
+
+
+===============================================================================
+ 6. WHEN SOMETHING BREAKS
+===============================================================================
+
+ Keep the Telemetry tab open. It shows transcript, matched tool, match method
+ and latency, which separates the layers:
+
+   Transcript is wrong ................ STT problem, not the matcher
+   Transcript right, matchMethod gemini
+     on a phrase that should be local . phrase table gap
+   Transcript right, no tool .......... genuine intent miss
+   Answer is about a different route .. the backend used the default route;
+                                        context.routeId was not sent
+   "Arriving at the drop" far too early  same cause as above
+   Right answer, slow ................. latency - check the ms column
+   Nothing spoken at all .............. check 3.1 voices FIRST
+   Flyover wording never changes ...... check overpass.base in /health
+   Server ignores a .env change ....... full restart, not watch (see 0)
+
+ Full voice protocol with ~60 spoken cases: docs/voice-test-cases.md
+ Measured API behaviour and why it differs from the SRS: docs/api-notes.md

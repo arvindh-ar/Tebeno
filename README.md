@@ -1,0 +1,188 @@
+# Rider Co-Pilot
+
+Voice-first navigation for Indian two-wheeler gig riders. Ask a question through a
+helmet headset, hear a ≤15-word answer, never look at the phone.
+
+Built to the [SRS](./SRS%20Voice-First%20Navigation%20Co-Pilot%20for%20Indian%20Two-Wheeler%20Gig%20Riders.md).
+Where this README and the SRS disagree, see [docs/api-notes.md](./docs/api-notes.md) —
+it records what the live APIs actually do, which differs from the SRS in three places.
+
+## Quick start (Docker, one command)
+
+```bash
+docker compose up --build
+```
+
+Then open <http://localhost:5173>.
+
+**No API key is required.** The app starts and the main screen works without
+one. A banner says the key is not set, and the two Gemini-backed paths report
+that they are unavailable rather than failing:
+
+| Without a key | What happens |
+| --- | --- |
+| Speech to text | the browser's Web Speech API instead of Gemini |
+| Unusual phrasings | not escalated to the model; the local matcher answers the known ones |
+| Everything else | tap to speak, all six answers, OSRM routing, the map, Highway Mode |
+
+Verified keyless: the server boots, `/health` reports `geminiKey: false`, all
+six tools answer, `/route` returns real OSRM data, `/stt` returns a clean 503
+with `fallback: webspeech`, and the end-to-end suite passes 14/14.
+
+To enable Gemini, either create `server/.env` from `server/.env.example`, or:
+
+```bash
+GEMINI_API_KEY=your_key docker compose up --build
+```
+
+## Quick start (without Docker)
+
+```bash
+npm run install:all          # root + server + web
+npm run warm                 # one-time: warms the OSM cache for the demo route
+npm run dev                  # server on :8787, web on :5173
+```
+
+Open <http://localhost:5173>. **No key needed** — there is deliberately no key step
+above, and no `.env` file is required.
+
+A key is optional and enables exactly two things: Gemini speech-to-text (the
+browser's Web Speech API is used instead) and the model fallback for phrasings the
+local matcher does not know. To add one, copy `server/.env.example` to `server/.env`
+and fill in `GEMINI_API_KEY` — free at [AI Studio](https://aistudio.google.com/apikey).
+
+### Choosing a route
+
+```
+http://localhost:5173/?route=airport&start=0.7&speed=45
+```
+
+`GET /routes` lists the five selectable routes; the demo panel has a picker.
+`start=` takes a fraction (`0.7`), kilometres (`4km`) or metres (`900m`).
+
+Starting partway matters more than it sounds: "should I take the flyover?" only
+has a real answer near one. On the airport route, `start=0.7` puts you at the
+Kathipara Interchange Flyover and `start=0.1` at North Usman Road Flyover, both
+resolved from live OSM `bridge`/`layer` tags. At `start=0` you are near neither.
+
+### On a real phone
+
+Mic access needs a secure context. `localhost` counts; a phone on your LAN does not,
+so serve over HTTPS or tunnel. `npm run dev` already binds to `0.0.0.0`.
+
+## Layout
+
+```
+server/           Express. Holds the ONLY copy of the API key (NFR-11).
+  src/gemini/     transcribe.js (STT), toolRouter.js (function calling)
+  src/tools/      the 6 tool declarations + execution
+  src/osm/        OSRM, Nominatim, Overpass behind one 1-req/s queue + disk cache
+  src/reply/      every spoken reply; enforces the FR-11 echo and the 15-word cap
+  src/data/       the fixed Chennai scenario and scripted flyovers
+web/              React + Vite + Tailwind
+  src/intent/     the local matcher — answers most queries with NO network
+  src/state/      machine.js is where all the FR-17..FR-21 failure handling lives
+  src/voice/      recorder, Web Speech fallback, TTS, chimes
+  src/sim/        route playback + speed hysteresis
+  src/telemetry/  interaction log + CSV export
+```
+
+## How a question is answered
+
+```
+press  ->  chime (after the BT switch)  ->  record  ->  transcribe
+                                                          |
+                              local matcher  <-------------+
+                             /              \
+              matched (most queries)      no confident match
+                     |                           |
+              run tool directly           Gemini function calling
+                     \                           /
+                      +--> backend runs tool ---+
+                                   |
+                        reply template (echo + ≤15 words)  ->  speak
+```
+
+**The local matcher is the latency strategy, not an optimisation.** It resolves the
+~30 known phrasings on-device in microseconds; only what it cannot score goes to
+Gemini and pays a round trip. Highway Mode's buttons skip both STT and the model.
+
+## Tests
+
+```bash
+node web/scripts/testMatcher.mjs     # intent accuracy + native-script cancel/confirm
+node web/scripts/testEndToEnd.mjs    # chip -> matcher -> backend -> reply (needs the server)
+node web/scripts/testReadback.mjs    # readback confirmation flow (needs the server)
+```
+
+`testMatcher.mjs` is the harness for SRS §9 item 3 — add real rider phrases to it as
+they are collected, and its pass rate is the NFR-03 number.
+
+Current: **53/53** on the matcher, **14/14** end to end, **60/60** on readback,
+every backend call under 110ms.
+
+The last four matcher cases are verbatim `gemini-3.5-transcribe` output rather than
+hand-written phrases — one of them caught a real miss. See
+[docs/api-notes.md](./docs/api-notes.md).
+
+## Three places this departs from the SRS
+
+All three are forced by what the APIs actually do. Full detail in
+[docs/api-notes.md](./docs/api-notes.md).
+
+1. **`gemini-3.5-flash` does not exist.** Using `gemini-3.5-flash-lite` (Stable,
+   function calling supported, lowest-latency tier).
+2. **The transcriber returns no confidence score.** So FR-18 thresholds the *local
+   matcher's* score instead, and treats "model picked no tool" as low confidence.
+3. **The transcriber returns no detected-language code.** So FR-21 detects wrong
+   language by Unicode script range, never by confidence — noise lowers confidence
+   too, which would cause false positives. The recorded clip is kept in memory so the
+   second pass re-reads the *same* audio rather than asking the rider to repeat.
+
+Together these answer SRS §10 open issue #1 with a clear **no** on both halves.
+
+## Overpass: use the right mirror
+
+`overpass-api.de` and the two mirrors originally configured here are **down or
+unreachable** - 502, or no response at all. For weeks that looked like "Overpass
+is unreliable", and the app fell back to scripted flyovers on every single boot.
+
+It was the mirror list, not Overpass. Measured 2026-11-28 against real Chennai
+coordinates:
+
+| Mirror | Result |
+| --- | --- |
+| `overpass.openstreetmap.fr` | **200, ~0.9s, full global data** - now the default |
+| `overpass-api.de` | 502 on POST, 406 on GET - kept as fallback, should recover |
+| `overpass.kumi.systems` | no response |
+| `overpass.private.coffee` | no response |
+| `overpass.osm.ch` | 200 but **zero elements** - Swiss regional instance |
+
+`overpass.osm.ch` is excluded deliberately. An empty 200 is worse than a failure:
+it reads as "there is no flyover here", which is a confident wrong answer spoken to
+a rider, rather than a miss that falls back to the scripted data.
+
+The resilience below still stands, because a public mirror can go down at any time:
+
+- A hard **2.5s budget** per flyover question, with mirror failover inside it.
+- A **circuit breaker** plus a **boot-time probe**, so reachability is decided at
+  startup rather than on the rider's first question.
+- **Scripted real Chennai flyovers** (Anna, Ashok Pillar, Saidapet, Kathipara) as the
+  FR-15 fallback, so a miss still gives a specific answer.
+
+A cold query on the working mirror now costs **~0.9s**, and the boot probe reports
+`Overpass: reachable`.
+
+## Privacy (SRS §8)
+
+- The API key lives only in `server/.env`, read only by `server/src/config.js`.
+  Verified: no key, no Gemini endpoint and no coordinates in the built bundle.
+- Audio is recorded **only** inside a push-to-talk window — never continuously — so
+  pillion conversations are not captured. Clips are deleted after transcription.
+- Home coordinates stay in `localStorage`, are stripped before anything reaches
+  Gemini (`sanitiseContext`), and are never logged. Only the computed distance is spoken.
+- Trip context lives in memory, is never logged, and is cleared when the trip ends.
+- On the Gemini free tier Google may use submitted audio to improve its products.
+  **Name this in the rider consent form, or switch to paid billing for field tests.**
+
+Map data © OpenStreetMap contributors.
