@@ -155,6 +155,44 @@ All three are forced by what the APIs actually do. Full detail in
 
 Together these answer SRS §10 open issue #1 with a clear **no** on both halves.
 
+## Known gaps and future improvements
+
+Things that are not done, written down so they are not mistaken for things that
+are. None of them block the demo.
+
+1. **The wake word is a toggle with nothing behind it.** FR-05 names three ways
+   to start listening — Tap to Speak, a handlebar BLE key press, and "the
+   simulated wake word". The first two work. The third does not exist: the demo
+   panel's `wake word (simulated)` checkbox sets state nothing reads, so ticking
+   it changes no behaviour and no `wake_word` trigger is ever recorded in the
+   telemetry log.
+
+   The constraint behind it is real and the SRS already accepts it — browsers
+   cannot run background hotword detection, which is also why §10 wants the wake
+   word to *stay* simulated so pillion speech cannot trigger a query. What is
+   missing is only the simulation. The fix is small: when the toggle is on, show
+   a "Hey Rapido" chip that fires `machine.start({ trigger: 'wake_word' })`, so
+   the third trigger type is demonstrable and shows up in the log alongside
+   `tap` and `ble_button`. Until then FR-05 is two-thirds implemented and there
+   is no test covering it.
+
+2. **`docker compose up --build` has never been run.** Docker is not installed
+   on the development machine, so the image builds, the nginx `/api` proxy and
+   the IPv4 healthcheck fix are all reasoned rather than executed. Run it once
+   before judging; do not let the first run be during the demo.
+
+3. **Latency has not been measured on an Indian network.** Every number in
+   [docs/api-notes.md](./docs/api-notes.md) was measured far from Google's Indian
+   edge. Re-run `npm run latency` on the demo network with 20 samples and report
+   p95, not the median — one production sample in six came back at 11.4 seconds,
+   and NFR-01's 4000ms p95 does not survive that.
+
+4. **The yes/no classifier costs a round trip when the word list misses.**
+   Measured 2.5–3.6s. Common replies never reach the network, but an unusual
+   one is correct and slow. Growing `CONFIRM_WORDS` in
+   [web/src/intent/phrases.js](./web/src/intent/phrases.js) from real rider
+   replies is the cheap way to shrink that tail.
+
 ## Overpass: use the right mirror
 
 `overpass-api.de` and the two mirrors originally configured here are **down or

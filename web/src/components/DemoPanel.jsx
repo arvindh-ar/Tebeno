@@ -343,7 +343,13 @@ export default function DemoPanel({
                       {['ta-IN', 'hi-IN', 'kn-IN', 'en-IN'].map((l) => <option key={l}>{l}</option>)}
                     </select>
                   </label>
-                  <label className="flex items-center gap-1.5">
+                  {/* NOT IMPLEMENTED. This toggle satisfies FR-23 (the demo
+                      panel must HAVE a wake-word toggle) but nothing reads
+                      `wakeWord`, so ticking it changes no behaviour and no
+                      'wake_word' trigger is ever logged. FR-05's third trigger
+                      is therefore missing. See "Known gaps and future
+                      improvements" in README.md. */}
+                  <label className="flex items-center gap-1.5" title="Not implemented yet - see README, Known gaps">
                     <input type="checkbox" checked={wakeWord} onChange={(e) => onWakeWord(e.target.checked)} className="accent-green-500" />
                     <span className="text-zinc-400">wake word (simulated)</span>
                   </label>
