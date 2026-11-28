@@ -10,9 +10,9 @@
  */
 import { recordUtterance } from '../voice/recorder.js';
 import { listenOnce, webSpeechSupported } from '../voice/webSpeech.js';
-import { speak, stopSpeaking, canSpeakLang, speakSequence } from '../voice/tts.js';
+import { speak, stopSpeaking, canSpeakLang } from '../voice/tts.js';
 import { chimeListening, chimeStopped, chimeAlert, chimeConfirm, BT_SWITCH_DELAY_MS } from '../voice/chime.js';
-import { matchIntent, isCancel, isConfirm, detectScript, segmentByScript, CONFIDENCE_THRESHOLD } from '../intent/localMatcher.js';
+import { matchIntent, isCancel, isConfirm, detectScript, segmentByScript, readbackText, CONFIDENCE_THRESHOLD } from '../intent/localMatcher.js';
 import * as api from '../api.js';
 import * as trip from './tripContext.js';
 import { logInteraction } from '../telemetry/log.js';
@@ -324,26 +324,23 @@ export function createMachine(deps = {}) {
       pendingReadback = { transcript, t0, clip };
       readbackPrompts = 0;
 
-      // Read it back in the language(s) it was SPOKEN in, not the reply
-      // language. Handing Tamil script to an en-IN voice produces silence -
-      // the rider hears nothing, sees the buttons appear, and concludes the
-      // app is broken.
+      // ONE voice for the whole readback: the app's primary language.
+      // Switching voices mid-sentence for code-mixed speech ("Anna Salai
+      // வழியா") was tried and rejected - it sounds like two speakers.
       //
-      // Code-mixing is the normal case here ("Anna Salai வழியா"), so the
-      // readback is spoken run by run, each in a voice that can pronounce it.
+      // A primary voice can read Latin script (English, Tanglish) plus its own
+      // native script. If the rider used a script it cannot read - Tamil words
+      // with an English primary, say - those words would be silent and the
+      // rider would hear half a sentence they did not say. Then we ask a
+      // question it CAN say instead; the words are on screen either way.
       const primary = deps.getLanguages?.().primary || 'en-IN';
-      const parts = segmentByScript(transcript)
-        .map((r) => ({ text: r.text, lang: r.lang || primary }))
-        .filter((r) => canSpeakLang(r.lang));
-
-      // Only read back what we can actually pronounce. If a run would be
-      // silent we drop it, and if that leaves nothing we ask a question the
-      // phone CAN say - the words are on screen either way, and a prompt the
-      // rider can hear beats a perfect sentence they cannot.
-      const complete = parts.length === segmentByScript(transcript).length;
+      const primaryBase = primary.split('-')[0];
+      const spokenText = readbackText(transcript);
+      const readable = canSpeakLang(primary) && segmentByScript(spokenText)
+        .every((r) => !r.lang || r.lang.split('-')[0] === primaryBase);
       setState(STATES.ANSWERING);
-      if (parts.length && complete) {
-        await speakSequence([{ text: 'Did you say', lang: primary }, ...parts]);
+      if (spokenText && readable) {
+        await speak(`Did you say ${spokenText}?`, { lang: primary });
       } else {
         await speak('Did you say that? Say yes or no.', { lang: primary });
       }

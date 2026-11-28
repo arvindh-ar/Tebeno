@@ -196,6 +196,22 @@ export function isConfirm(transcript) {
   return toks.length <= 3 && CONFIRM_WORDS.map(normalise).some((w) => t === w || toks.includes(w));
 }
 
+/**
+ * The rider's words as they should be read back: trimmed, with the
+ * transcriber's trailing sentence punctuation and quotes removed.
+ *
+ * Gemini ends transcripts with "." or "?". Kept, it produced a doubled
+ * question mark on screen ("Did you say "how far?"?") and, in speech, a
+ * stray "." handed to a voice on its own, which some voices read as "dot".
+ */
+export function readbackText(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^["'“”‘’]+/u, '')
+    .replace(/[\s.?!,;:।॥…"“”‘’]+$/u, '')
+    .trim();
+}
+
 /** Unicode blocks we can name a voice for. Order matters only for display. */
 const SCRIPTS = [
   { script: 'tamil',       lang: 'ta-IN', re: /[஀-௿]/ },

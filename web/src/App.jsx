@@ -118,9 +118,12 @@ export default function App() {
     try { return localStorage.getItem('showMap') !== 'false'; } catch { return true; }
   });
   // Destination-up rather than north-up. Every Chennai demo route runs north
-  // to south, so north-up shows the drop below the start.
+  // to south, so north-up shows the drop below the start. OFF by default: the
+  // rotation also turns the street names in the tiles upside down. Stored
+  // under a new key so a browser that saved the old "on" default starts
+  // north-up too.
   const [flipMap, setFlipMap] = useState(() => {
-    try { return localStorage.getItem('flipMap') !== 'false'; } catch { return true; }
+    try { return localStorage.getItem('mapFlipped') === 'true'; } catch { return false; }
   });
   const mapRef = useRef(null);
   const pbRef = useRef(null);
@@ -255,7 +258,7 @@ export default function App() {
   }, [showMap]);
 
   useEffect(() => {
-    try { localStorage.setItem('flipMap', String(flipMap)); } catch { /* blocked */ }
+    try { localStorage.setItem('mapFlipped', String(flipMap)); } catch { /* blocked */ }
   }, [flipMap]);
 
   // Changing route reloads the page, which would otherwise dump the presenter

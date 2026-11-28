@@ -30,6 +30,65 @@ let listeners = new Set();
 
 const newId = () => Math.random().toString(36).slice(2, 6);
 
+// --- Previous conversations ----------------------------------------------
+//
+// The live log is in memory and is lost on reload, which made it impossible
+// to review a test run afterwards. Each page load is one session; its records
+// are also saved to this browser's localStorage so earlier sessions can be
+// read back in the telemetry tab. Same rows as the live log, so the FORBIDDEN
+// fields above are never stored either. Local to this browser only.
+const STORE_KEY = 'telemetrySessions';
+const MAX_SESSIONS = 30;
+const MAX_RECORDS_PER_SESSION = 300;
+
+const session = { id: newId() + newId(), startedAt: new Date().toISOString() };
+let pastListeners = new Set();
+
+function readStore() {
+  try {
+    const v = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+
+function writeStore(list) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(list)); } catch { /* full or blocked */ }
+}
+
+function persistCurrent() {
+  const others = readStore().filter((s) => s.id !== session.id);
+  const list = records.length
+    ? [...others, { ...session, records: records.slice(-MAX_RECORDS_PER_SESSION) }]
+    : others;
+  writeStore(list.slice(-MAX_SESSIONS));
+}
+
+/** Sessions from earlier page loads, newest first. */
+export function getPastSessions() {
+  return readStore().filter((s) => s.id !== session.id && s.records?.length).reverse();
+}
+
+export function deleteSession(id) {
+  writeStore(readStore().filter((s) => s.id !== id));
+  pastListeners.forEach((fn) => fn(getPastSessions()));
+}
+
+export function clearPastSessions() {
+  writeStore(readStore().filter((s) => s.id === session.id));
+  pastListeners.forEach((fn) => fn(getPastSessions()));
+}
+
+export function subscribePast(fn) {
+  pastListeners.add(fn);
+  fn(getPastSessions());
+  return () => pastListeners.delete(fn);
+}
+
+const notify = () => {
+  persistCurrent();
+  listeners.forEach((fn) => fn(records));
+};
+
 /** Append one interaction record. Unknown and forbidden keys are dropped. */
 export function logInteraction(rec = {}) {
   const row = { interactionId: newId(), timestamp: new Date().toISOString() };
@@ -41,7 +100,7 @@ export function logInteraction(rec = {}) {
   if (row.correctIntent === undefined) row.correctIntent = null;
 
   records.push(row);
-  listeners.forEach((fn) => fn(records));
+  notify();
   return row;
 }
 
@@ -50,15 +109,16 @@ export function markCorrect(interactionId, correct) {
   const r = records.find((x) => x.interactionId === interactionId);
   if (r) {
     r.correctIntent = correct;
-    listeners.forEach((fn) => fn(records));
+    notify();
   }
 }
 
 export const getRecords = () => records;
 
+/** Clears the CURRENT session only. Earlier sessions are kept. */
 export function clearRecords() {
   records = [];
-  listeners.forEach((fn) => fn(records));
+  notify();
 }
 
 export function subscribe(fn) {
@@ -74,15 +134,15 @@ const csvCell = (v) => {
 };
 
 /** FR-24: export the log as CSV. */
-export function toCsv() {
+export function toCsv(rows = records) {
   const head = FIELDS.join(',');
-  const body = records.map((r) => FIELDS.map((f) => csvCell(r[f])).join(','));
+  const body = rows.map((r) => FIELDS.map((f) => csvCell(r[f])).join(','));
   return [head, ...body].join('\n');
 }
 
-export function downloadCsv(filename) {
+export function downloadCsv(filename, rows = records) {
   const name = filename || `rider-interactions-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
-  const blob = new Blob([toCsv()], { type: 'text/csv;charset=utf-8' });
+  const blob = new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
