@@ -29,7 +29,19 @@ Verified keyless: the server boots, `/health` reports `geminiKey: false`, all
 six tools answer, `/route` returns real OSRM data, `/stt` returns a clean 503
 with `fallback: webspeech`, and the end-to-end suite passes 14/14.
 
-To enable Gemini, either create `server/.env` from `server/.env.example`, or:
+To enable Gemini, put the key in a `.env` file **at the repo root**, next to
+`docker-compose.yml`:
+
+```bash
+cp .env.example .env         # then fill in GEMINI_API_KEY=
+docker compose up --build
+```
+
+The location matters under Docker. `docker compose` reads only the `.env`
+sitting beside `docker-compose.yml`, and `.dockerignore` keeps `server/.env`
+out of the image, so a key placed in `server/.env` is silently ignored here
+even though it works under `npm run dev`. The root `.env` works both ways.
+Exporting the variable works too:
 
 ```bash
 GEMINI_API_KEY=your_key docker compose up --build
@@ -48,8 +60,10 @@ above, and no `.env` file is required.
 
 A key is optional and enables exactly two things: Gemini speech-to-text (the
 browser's Web Speech API is used instead) and the model fallback for phrasings the
-local matcher does not know. To add one, copy `server/.env.example` to `server/.env`
-and fill in `GEMINI_API_KEY` — free at [AI Studio](https://aistudio.google.com/apikey).
+local matcher does not know. To add one, copy `.env.example` to `.env` at the repo
+root and fill in `GEMINI_API_KEY` — free at [AI Studio](https://aistudio.google.com/apikey).
+`server/.env` is still read first if you prefer it there, but only the root one
+also reaches Docker.
 
 ### Choosing a route
 
@@ -175,7 +189,8 @@ A cold query on the working mirror now costs **~0.9s**, and the boot probe repor
 
 ## Privacy (SRS §8)
 
-- The API key lives only in `server/.env`, read only by `server/src/config.js`.
+- The API key lives only in a `.env` file (repo root, or `server/.env`), read only
+  by `server/src/config.js`. Both are gitignored.
   Verified: no key, no Gemini endpoint and no coordinates in the built bundle.
 - Audio is recorded **only** inside a push-to-talk window — never continuously — so
   pillion conversations are not captured. Clips are deleted after transcription.

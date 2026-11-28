@@ -347,14 +347,17 @@ export default function DemoPanel({
                     <input type="checkbox" checked={wakeWord} onChange={(e) => onWakeWord(e.target.checked)} className="accent-green-500" />
                     <span className="text-zinc-400">wake word (simulated)</span>
                   </label>
-                  <label className="flex items-center gap-1.5" title="Read the question back and wait for a yes before answering">
-                    <input
-                      type="checkbox"
-                      checked={confirmTranscript}
-                      onChange={(e) => onConfirmTranscript(e.target.checked)}
-                      className="accent-sky-500"
-                    />
-                    <span className="text-zinc-400">confirm before answering</span>
+                  <label className="flex items-center gap-1.5" title="When to read the question back and wait for a yes before answering">
+                    <span className="text-zinc-400">confirm</span>
+                    <select
+                      value={confirmTranscript}
+                      onChange={(e) => onConfirmTranscript(e.target.value)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-zinc-300"
+                    >
+                      <option value="off">never</option>
+                      <option value="unsure">when unsure</option>
+                      <option value="always">every question</option>
+                    </select>
                   </label>
                   <label className="flex items-center gap-1.5" title="Turn the map 180 degrees so the drop is at the top">
                     <input
@@ -407,11 +410,16 @@ export default function DemoPanel({
                   labels with the start on top.
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
-                  <b className="text-sky-400">Confirm before answering</b> reads the question
-                  back &mdash; &ldquo;Did you say: how far?&rdquo; &mdash; and waits for
-                  <b> yes</b> / <b>sari</b> / <b>haan</b> before it answers. Anything else
-                  reopens listening. It roughly <b>triples time-to-answer</b>, so turn it off
-                  to demo the fast path.
+                  <b className="text-sky-400">Confirm</b> reads the question back &mdash;
+                  &ldquo;Did you say: how far?&rdquo; &mdash; and waits for a yes before
+                  answering. <b>When unsure</b> is the default and what a rider runs on: it
+                  fires only where the local matcher is not confident, so a phrase it knows
+                  is answered straight away and a normal question is never slowed down.
+                  <b> Every question</b> forces it on for a demo &mdash; that was the old
+                  behaviour, and it roughly <b>triples time-to-answer</b>. The yes/no itself
+                  is decided by the <b>model</b>, not a word list, so <b>aama</b>,
+                  <b>seri</b>, <b>haan</b>, <b>houdu</b> and <b>illa</b> all work; a reply
+                  that is neither asks once more rather than throwing your question away.
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
                   <b className="text-amber-400">Transcript in Highway Mode</b> is on so you can

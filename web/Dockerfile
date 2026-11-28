@@ -25,5 +25,10 @@ COPY --from=build /app/dist /usr/share/nginx/html
 
 EXPOSE 80
 
+# 127.0.0.1, NOT localhost. Inside the container localhost resolves to ::1
+# first, and nginx is configured to listen on IPv4 only - so a localhost
+# probe got "connection refused" and the container was permanently
+# unhealthy while the app itself served fine. An explicit IPv4 literal
+# removes the ambiguity.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -q --spider http://localhost/ || exit 1
+  CMD wget -q --spider http://127.0.0.1/ || exit 1

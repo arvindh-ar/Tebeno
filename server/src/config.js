@@ -9,7 +9,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Load server/.env if it is there, and carry on quietly if it is not.
+ * Load a .env if there is one, and carry on quietly if there is not.
+ *
+ * TWO locations are searched, nearest first: server/.env, then the repo root
+ * .env. The root one matters because `docker compose` only ever reads a .env
+ * sitting next to docker-compose.yml - server/.env is invisible to it, and is
+ * excluded by .dockerignore on top of that, so a key put there was silently
+ * ignored in Docker while working fine under `npm run dev`. Supporting both
+ * means one file in one place works however the app is started.
  *
  * This used to be `node --env-file=.env`, which HARD FAILS when the file is
  * missing - and .env is gitignored, so a fresh clone has none. The app would
@@ -22,7 +29,13 @@ import { fileURLToPath } from 'node:url';
  */
 function loadEnvFile() {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const file = path.resolve(here, '..', '.env');
+  // Nearest first. The first file to define a key wins, and a real
+  // environment variable beats both.
+  loadOneEnvFile(path.resolve(here, '..', '.env'));          // server/.env
+  loadOneEnvFile(path.resolve(here, '..', '..', '.env'));    // repo root .env
+}
+
+function loadOneEnvFile(file) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -94,7 +107,7 @@ export const config = {
 export function assertGeminiKey() {
   if (!config.gemini.apiKey) {
     const err = new Error(
-      'GEMINI_API_KEY is not set in server/.env - Gemini STT and tool routing are disabled. ' +
+      'GEMINI_API_KEY is not set in .env (repo root or server/) - Gemini STT and tool routing are disabled. ' +
       'Get a free key at https://aistudio.google.com/apikey'
     );
     err.code = 'NO_GEMINI_KEY';

@@ -50,7 +50,7 @@
  Never `Get-Process node | Stop-Process` - that kills every Node process on the
  machine, including anything unrelated you have open.
 
- AFTER EDITING server/.env YOU MUST FULLY RESTART (Ctrl+C, then npm run dev).
+ AFTER EDITING .env (root or server/) YOU MUST FULLY RESTART (Ctrl+C, npm run dev).
  `node --env-file --watch` parses .env ONCE in the watcher process; a
  watch-restart reloads code but inherits the old environment. Check which
  mirror is live with:
@@ -158,13 +158,17 @@
  script one and "and the second stop". "escalate" is a pass, not a failure.
 
  ---------------------------------------------------------------------------
- 1.3  node web/scripts/testReadback.mjs                    expect 54/54
+ 1.3  node web/scripts/testReadback.mjs                    expect 71/71
  ---------------------------------------------------------------------------
  The confirmation flow, driven through the real state machine. Covers:
    - the question is read back and NOT answered until confirmed
    - "yes" answers the original question, not the word "yes"
    - yes in English, Tamil, Hindi, Kannada - romanised AND native script
-   - anything that is not a clear yes reopens listening, never guesses
+   - yes/no is decided by the MODEL when the word list cannot, so an
+     off-list reply in any language still lands correctly
+   - a reply that is NEITHER yes nor no asks once more and keeps the
+     question, instead of being read as a refusal
+   - the three confirm modes: never / when unsure / every question
    - the Yes/No buttons (the only way to confirm a demo chip)
    - re-clicking the same chip is not a confirmation
    - silence re-prompts once, then answers anyway - never traps you
@@ -200,7 +204,7 @@
    curl -s http://localhost:8787/health
 
  Check all of:
-   geminiKey        true            (false = no key in server/.env)
+   geminiKey        true            (false = no key in .env)
    audioStrategy    inline          (inline avoids a Files API round trip)
    configCasing     snake
    overpass.base    overpass.openstreetmap.fr/...   NOT overpass-api.de
@@ -303,6 +307,35 @@
  instructions. Fixed. Re-test it after any change to ROUTER_SYSTEM.
 
  These take ~3s. That is the API floor, not our code - see docs/api-notes.md.
+
+
+ ---------------------------------------------------------------------------
+ 2.7  Yes / no, decided by the model
+ ---------------------------------------------------------------------------
+ The confirmation classifier. This is what replaced the fixed word list, and
+ the reason is these very inputs: no list covers every way five languages say
+ yes, and a list long enough to try starts eating real questions.
+
+   for t in "aama seri" "adhu illa vera" "ille ille wrong" "innum evlo dooram" "hmm maybe"
+   do
+     echo -n "$t -> "
+     curl -s -X POST $B/confirm -H 'Content-Type: application/json' --data-binary "{\"transcript\":\"$t\"}"
+     echo
+   done
+
+ Expect, in order:   yes   no   no   unclear   unclear
+
+ THE LAST TWO MATTER MOST. "innum evlo dooram" is a real question, not an
+ answer, and "hmm maybe" is not consent. Either one classified as yes would
+ mean acting on something the rider never agreed to - which is the whole
+ reason FR-26 exists. unclear is the correct answer, not a failure.
+
+ Measured 2.5-3.6s per call. That is why the client checks its own word list
+ first and only comes here when it cannot decide.
+
+ WITH NO KEY: expect {"answer":"unclear","method":"no_key"} instantly, and a
+ 200, not an error. A rider mid-confirmation must not be stranded; the app
+ re-prompts once and then answers anyway.
 
 
 ===============================================================================
@@ -468,9 +501,28 @@
  out and the browser had taken over.
 
  ---------------------------------------------------------------------------
- 3.8  Confirmation readback (on by default)
+ 3.8  Confirmation readback
  ---------------------------------------------------------------------------
- SCENARIO  demo panel -> Voice -> "confirm before answering" ticked.
+ The demo panel -> Voice -> "confirm" dropdown has THREE settings:
+
+   never           no readback at all
+   when unsure     DEFAULT. Reads back only when the local matcher is not
+                   confident. A phrase it knows is answered straight away.
+   every question  forces it on, for demonstrating the flow
+
+ Check the default first:
+
+ SCENARIO  confirm = "when unsure".
+ SAY       "how far"
+ EXPECT    answered immediately, NO "Did you say...?". This is the point of
+           the default - a clear question is never slowed down.
+
+ SAY       something the matcher cannot place, e.g. "wokka bokka zimmer"
+ EXPECT    NOW it reads back and waits. Doubt is what earns the readback.
+
+ Then switch to "every question" for the rest of this section:
+
+ SCENARIO  demo panel -> Voice -> confirm = "every question".
  SAY       "what is my next turn"
  EXPECT    ALL of, and NO answer yet:
              - a rising three-tone chime (different from the listening chime:
@@ -489,12 +541,16 @@
    "haan" / "theek hai"         same (Hindi)
    "howdu"                      same (Kannada)
    tap the on-screen Yes        same as saying yes
-   something unrelated          does NOT answer; "Okay, ask again", reopens
+   "illa" / "nahi" / "wrong"    rejects it: "Okay, ask again", reopens
+   "adhu illa vera"             same - the MODEL decides, not a word list,
+                                so off-list refusals work in any language
+   something unrelated          does NOT answer and is NOT read as a no:
+                                "Yes or no?" once, question still pending
    "say again"                  must NOT repeat the readback - it is not a
                                 stored answer
    stay silent                  "Yes or no?" ONCE, then it answers anyway
    click the same chip again    NOT a confirmation; must not answer
-   untick the flag, ask again   answers immediately, no readback
+   set confirm = never, ask     answers immediately, no readback
 
  THE SILENT CASE IS THE IMPORTANT ONE. Being unable to confirm must never
  cost you the whole question.
@@ -502,9 +558,15 @@
  ASK A DIFFERENT QUESTION after confirming one: expect a FRESH readback, not
  your words swallowed as a yes or no.
 
- It roughly TRIPLES time to answer - ask, hear the readback, confirm, hear
- the answer. That is the trade. Untick the flag to demo the fast path; the
- echo ("Next turn: ...") still confirms what was understood.
+ On "every question" it roughly TRIPLES time to answer - ask, hear the
+ readback, confirm, hear the answer. That is why it is not the default any
+ more. Set confirm to "when unsure" (or "never") for the fast path; the echo
+ ("Next turn: ...") still states what was understood either way.
+
+ THE YES/NO IS NOT A WORD LIST. Common words ("yes", "aama", "seri", "haan",
+ "illa") are matched on the phone with no network. Anything else goes to the
+ model, which costs 2.5-3.6s - so an off-list reply is CORRECT but slow. If
+ you want to show the fast path, use a listed word.
 
  ---------------------------------------------------------------------------
  3.9  Mixed-language readback
@@ -608,7 +670,7 @@
  ---------------------------------------------------------------------------
  3.14  Phrasings the offline list does not know (escalation)
  ---------------------------------------------------------------------------
- SCENARIO  a key in server/.env, City Mode. These are MEANT to miss the
+ SCENARIO  a key in .env, City Mode. These are MEANT to miss the
            phrase table and go to the model. Expect ~3s and matchMethod
            "gemini" in the Telemetry tab.
 
@@ -644,6 +706,46 @@
    add 3 extra places,          the fourth is refused
    try a fourth
    export the telemetry CSV     no Home coordinates, no trip context anywhere
+
+
+ ---------------------------------------------------------------------------
+ 3.16  The mic is open ONLY while the screen says Listening
+ ---------------------------------------------------------------------------
+ This is the check for a bug that made the app feel broken: it used to record
+ you, fail to upload the clip, and then quietly open the microphone a SECOND
+ time while the screen said it was thinking. Your real question went into the
+ recording that got thrown away, and the only words that counted were the
+ ones you said after it had stopped claiming to listen.
+
+ WATCH THE BROWSER'S OWN MIC INDICATOR - the dot in the Chrome tab or the
+ address bar. Not our UI. That dot is the ground truth.
+
+ SCENARIO  normal run, key set.
+ DO        tap Tap to Speak, say "how far", then watch through to the answer
+ EXPECT    the tab's mic dot is lit while the panel says Listening, and GOES
+           OUT the moment it changes to Thinking. It must never come back on
+           during Thinking or Speaking.
+
+ SCENARIO  no key at all - unset GEMINI_API_KEY and restart the server, so
+           /health reports geminiKey:false.
+ DO        tap Tap to Speak and say "how far"
+ EXPECT    ONE listening window, not two. The browser transcriber is chosen
+           BEFORE the mic opens, so you speak once, during Listening, and
+           partial words appear on screen as you talk. The engine badge reads
+           WEB SPEECH.
+ EXPECT    you are never asked to repeat yourself just because no key is set.
+
+ SCENARIO  key set but Gemini unreachable - set GEMINI_API_KEY to a junk
+           value and restart.
+ DO        tap Tap to Speak and say "how far"
+ EXPECT    the first turn asks out loud: "One moment. Say that again?" - and
+           the panel returns to Listening before the mic reopens. Saying it
+           again works, through the browser transcriber.
+ EXPECT    the SECOND question does not ask again. The app remembers for the
+           rest of the session and goes straight to the browser.
+
+ A silent reopen is the failure here. If you are ever talking while the
+ screen says Thinking, this is broken again.
 
 
 ===============================================================================
@@ -682,7 +784,10 @@
 
  Pass/fail for the hackathon submission, so test it exactly:
 
-   mv server/.env server/.env.keep      # pretend to be a fresh clone
+   # Hide EVERY .env, not just one. config.js reads server/.env AND the repo
+   # root .env, so moving only one of them leaves the key loaded and this
+   # whole test passes while proving nothing.
+   for f in server/.env .env; do [ -f "$f" ] && mv "$f" "$f.keep"; done
    docker compose up --build            # or: npm run dev
 
  Expected, all verified 2026-11-28:
@@ -730,7 +835,7 @@
            needs a key - NOT just "Say that again?", which would blame you
            for its own missing configuration.
 
-   mv server/.env.keep server/.env      # put it back
+   for f in server/.env .env; do [ -f "$f.keep" ] && mv "$f.keep" "$f"; done
 
  The trap this guards against: the start script used to be
  `node --env-file=.env ...`, which HARD FAILS when the file is missing. .env
@@ -743,8 +848,11 @@
 ===============================================================================
 
    npm --prefix web run build
-   grep -r "$(grep '^GEMINI_API_KEY=' server/.env | cut -d= -f2-)" web/dist/
-       -> MUST find nothing
+   # Read the key from wherever it actually lives. An empty pattern here
+   # would match every line in the bundle and look like a failure.
+   KEY=$(cat .env server/.env 2>/dev/null | grep '^GEMINI_API_KEY=' | cut -d= -f2- | head -1)
+   [ -n "$KEY" ] && grep -r "$KEY" web/dist/
+       -> MUST find nothing (and MUST be a non-empty $KEY, or you tested nothing)
 
    grep -rl "generativelanguage\|googleapis" web/dist/
        -> MUST find nothing
@@ -774,6 +882,28 @@
    Nothing spoken at all .............. check 3.1 voices FIRST
    Flyover wording never changes ...... check overpass.base in /health
    Server ignores a .env change ....... full restart, not watch (see 0)
+   Key works with npm run dev but not
+     under Docker ..................... the .env is in server/. docker compose
+                                        reads only the .env next to
+                                        docker-compose.yml, and .dockerignore
+                                        keeps server/.env out of the image.
+                                        Move it to the repo root (.env.example
+                                        is there). The root one works both ways.
+   web container says "unhealthy"
+     while the app serves fine ........ the healthcheck, not the app. It must
+                                        probe http://127.0.0.1/, not localhost:
+                                        localhost resolves to ::1 inside the
+                                        container and nginx listens on IPv4
+                                        only, so the probe is refused forever.
+   Asked for yes/no on every turn ..... demo panel -> Voice -> confirm is set
+                                        to "every question". The rider default
+                                        is "when unsure".
+   A clear "aama"/"seri" takes 3s ..... it went to the model because the word
+                                        list missed it. Add it to CONFIRM_WORDS
+                                        in web/src/intent/phrases.js so the
+                                        next rider gets it instantly.
+   You are talking while the screen
+     says Thinking .................... the mic/label desync is back. See 3.16.
 
  Full voice protocol with ~60 spoken cases: docs/voice-test-cases.md
  Measured API behaviour and why it differs from the SRS: docs/api-notes.md
