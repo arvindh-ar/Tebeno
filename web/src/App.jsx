@@ -18,6 +18,28 @@ import { ALERT_TEXT } from './demoChips.js';
 import * as api from './api.js';
 
 /**
+ * Did this page load come from a route change in the dropdown?
+ *
+ * Read at MODULE level, which runs exactly once per page load, before React
+ * renders anything. That matters because <React.StrictMode> double-invokes
+ * render bodies and state initialisers in dev: a read placed in either would
+ * find the flag on the first invocation, delete it, and find nothing on the
+ * second. Reading it here is immune to how many times the tree renders.
+ *
+ * The flag is cleared as it is read, so a manual reload afterwards does not
+ * inherit a stale intent to scroll.
+ */
+const WANTED_SCROLL_TO_MAP = (() => {
+  try {
+    if (sessionStorage.getItem('scrollToMap') === '1') {
+      sessionStorage.removeItem('scrollToMap');
+      return true;
+    }
+  } catch { /* storage blocked - no scroll, no crash */ }
+  return false;
+})();
+
+/**
  * Start-up parameters from the URL, so a demo can be launched straight into
  * the route and position it needs:
  *
@@ -288,17 +310,29 @@ export default function App() {
   // Changing route reloads the page, which would otherwise dump the presenter
   // back at the top mid-demo. Remember that a route change caused the reload
   // and scroll back to the map once it is on screen.
+  //
+  // The intent is held in a ref, NOT re-read from sessionStorage on every run.
+  // This effect depends on `route`, so it runs twice: once at mount with route
+  // still null, and again when the fetch resolves. Reading and deleting the
+  // flag inside the effect meant the first run consumed it and armed a timer,
+  // and the second run's cleanup then cancelled that timer and found no flag
+  // left to re-arm from. The scroll therefore only happened when the route
+  // fetch took longer than the timer - which it never does against a warm
+  // cache, so in `npm run dev` it never happened at all.
+  // WANTED_SCROLL_TO_MAP is defined at module scope, above the component, and
+  // is read once per page load. See the comment there for why.
+  const scrolledRef = useRef(false);
+
   useEffect(() => {
-    let wanted = false;
-    try {
-      wanted = sessionStorage.getItem('scrollToMap') === '1';
-      if (wanted) sessionStorage.removeItem('scrollToMap');
-    } catch { /* blocked */ }
-    if (!wanted || !showMap) return undefined;
-    // Wait for the map element to exist; the route fetch decides when.
+    // Wait for the route: until it arrives the map is a "Loading route..."
+    // placeholder, and scrolling to it lands on nothing worth seeing.
+    if (!WANTED_SCROLL_TO_MAP || scrolledRef.current || !showMap || !route) return undefined;
     const t = setTimeout(() => {
       mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 250);
+      // Mark it done only once the scroll has actually been issued, so the
+      // StrictMode remount in dev re-arms it rather than swallowing it.
+      scrolledRef.current = true;
+    }, 120);
     return () => clearTimeout(t);
   }, [route, showMap]);
 
