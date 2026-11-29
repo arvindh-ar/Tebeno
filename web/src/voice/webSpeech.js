@@ -34,7 +34,21 @@ export function listenOnce(opts = {}) {
     rec.lang = opts.lang || 'en-IN';
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-    rec.continuous = false;
+    /**
+     * `continuous` is what stops Chrome ending the session on its own.
+     *
+     * With it false - the old default here - the recogniser decides when the
+     * turn is over, and it decides early: a few hundred milliseconds in,
+     * having heard nothing, most often when the rider's language is not the
+     * one it is set to. The caller was left restarting it, and every restart
+     * is a moment the microphone is not listening, which is how speech ends
+     * up falling between two sessions and never being caught at all.
+     *
+     * With it true the session stays open and the CALLER decides when the
+     * window is over, which is what voice/listener.js is for. Endpointing is
+     * not lost: the first final result still resolves immediately, below.
+     */
+    rec.continuous = opts.continuous ?? false;
 
     let finalText = '';
     // Unlike Gemini, Web Speech DOES give a confidence score. We keep it for
@@ -50,6 +64,12 @@ export function listenOnce(opts = {}) {
       fn(arg);
     };
 
+    // The microphone is live from here. The caller chimes from this, not
+    // before start() - on this engine the gap between "we asked" and "it is
+    // listening" includes a permission prompt on the first turn, and a chime
+    // fired across that gap invites the rider to speak into nothing.
+    rec.onstart = () => opts.onStart?.();
+
     rec.onresult = (e) => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -62,6 +82,16 @@ export function listenOnce(opts = {}) {
         }
       }
       if (interim) opts.onPartial?.(interim);
+
+      // The rider finished a phrase. Answer it now rather than holding the
+      // window open for the rest of its budget - in continuous mode nothing
+      // else would end the session, and a rider who has asked their question
+      // should not have to wait out a timeout to be answered.
+      if (finalText.trim()) {
+        finish(resolve, {
+          transcript: finalText.trim(), confidence, engine: 'webspeech', lang: rec.lang,
+        });
+      }
     };
 
     rec.onerror = (e) => {

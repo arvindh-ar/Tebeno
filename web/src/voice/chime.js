@@ -33,10 +33,23 @@ function tone(freq, startAt, durationS, gainPeak = 0.25) {
 }
 
 /** Rising two-tone: "I am listening". */
+const LISTEN_TONE_A_S = 0.1;
+const LISTEN_TONE_B_S = 0.14;
+
+/**
+ * How long the listening chime sounds for.
+ *
+ * Exported because the recorder has to outwait it: the microphone opens while
+ * this is still playing, and if the chime is allowed to count as speech the
+ * silence timer starts from the chime rather than from the rider. See
+ * WARMUP_MS in voice/recorder.js, which must stay larger than this.
+ */
+export const CHIME_LISTENING_MS = (LISTEN_TONE_A_S + LISTEN_TONE_B_S) * 1000;
+
 export function chimeListening() {
   const t = audioCtx().currentTime;
-  tone(660, t, 0.1);
-  tone(880, t + 0.1, 0.14);
+  tone(660, t, LISTEN_TONE_A_S);
+  tone(880, t + LISTEN_TONE_A_S, LISTEN_TONE_B_S);
 }
 
 /** Falling two-tone: "I stopped listening" (FR-17 silence timeout). */

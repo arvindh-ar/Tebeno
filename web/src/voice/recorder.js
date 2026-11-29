@@ -17,6 +17,51 @@
 export const SILENCE_TIMEOUT_MS = 5000;
 /** Hard ceiling - a rider question is short; this stops a stuck session. */
 export const MAX_RECORDING_MS = 12000;
+
+/**
+ * How long after the microphone opens before anything counts as the rider
+ * speaking.
+ *
+ * The listening chime is two tones totalling about 240ms, and it is played
+ * JUST BEFORE this recorder opens the microphone - so the mic is live while
+ * the chime is still sounding, and on a laptop speaker or an open-face helmet
+ * it is loud enough to cross the voice threshold.
+ *
+ * The damage is not that the chime is recorded. It is that `heardVoice` gets
+ * set by it, which means (a) the 5-second silence timer starts running from
+ * the chime instead of from the rider's last word, and (b) a clip containing
+ * nothing but a chime is treated as speech and sent to be transcribed, so an
+ * empty result is reported as a failure rather than as silence.
+ *
+ * Audio from this window is still captured and still reaches the transcriber.
+ * It is only ignored for the purpose of deciding whether a human spoke.
+ */
+export const WARMUP_MS = 400;
+
+/**
+ * The turn cannot end on silence before this long, whatever the microphone
+ * thinks it heard.
+ *
+ * Reported from use: after "Say that again?" the app "started recording and
+ * immediately stopped, giving me no time to speak". Two things can set
+ * `heardVoice` before the rider has said anything - the tail of the app's own
+ * spoken prompt leaking from the helmet speaker into the helmet microphone,
+ * and a single cough or horn. Once it is set, the 5-second silence timer runs
+ * from THAT moment, so a rider who takes a breath first can find the window
+ * already closing.
+ *
+ * This floor means the rider always gets a usable window. It costs nothing
+ * when they speak immediately, because the timer only matters after they
+ * stop.
+ */
+export const MIN_LISTEN_MS = 2500;
+
+/**
+ * How long the app's own speech is allowed to suppress voice detection.
+ * Long enough to cover a short spoken prompt, short enough that Chrome's
+ * stuck `speaking` flag cannot silence the whole turn.
+ */
+export const SPEAKING_GUARD_MS = 2000;
 /** Below this RMS we consider the rider not to be speaking. */
 const SILENCE_RMS = 0.015;
 
@@ -43,6 +88,22 @@ export function recorderSupported() {
  *   signal            AbortSignal to stop early (button released, cancel)
  * @returns {Promise<{blob:Blob, mimeType:string, durationMs:number, peakDb:number, stoppedBy:string}>}
  */
+/**
+ * (removed) warmMic()
+ *
+ * This used to open the microphone on the first gesture and immediately stop
+ * the tracks, to get the permission dialog out of the way before a turn. It
+ * solved the right problem the wrong way: acquiring and releasing the device
+ * microseconds before acquiring it again is churn that some Windows audio
+ * drivers simply fail, which looks to the rider like "mic on, chime, mic off"
+ * and no audio at all.
+ *
+ * The permission race is now handled by chiming from `onReady` instead - the
+ * chime fires once the stream is genuinely open, so the dialog can take as
+ * long as it likes and the rider is never invited to speak into a microphone
+ * that does not exist yet.
+ */
+
 export async function recordUtterance(opts = {}) {
   if (!recorderSupported()) throw Object.assign(new Error('MediaRecorder unavailable'), { code: 'NO_RECORDER' });
 
@@ -58,6 +119,12 @@ export async function recordUtterance(opts = {}) {
 
   const mimeType = preferredMimeType();
   const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+
+  // The microphone is OPEN from here. The caller chimes now rather than
+  // before, so the chime means "I am listening" instead of "I am about to ask
+  // the browser whether I may listen" - on the first turn those are seconds
+  // apart, because the permission dialog sits between them.
+  opts.onReady?.();
   const chunks = [];
   const startedAt = Date.now();
 
@@ -79,14 +146,50 @@ export async function recordUtterance(opts = {}) {
     let sum = 0;
     for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
     const rms = Math.sqrt(sum / buf.length);
-    if (rms > peakRms) peakRms = rms;
     opts.onLevel?.(rms);
+
+    const openFor = Date.now() - startedAt;
+
+    // Still hearing the chime. Show the level so the meter looks alive, but
+    // do not let it decide that the rider has started talking.
+    if (openFor < (opts.warmupMs ?? WARMUP_MS)) return;
+
+    // The app is talking. Anything the microphone picks up right now is the
+    // app's own voice coming back through the helmet speaker, not the rider -
+    // and counting it starts the silence timer against someone who has not
+    // spoken yet.
+    //
+    // `isAppSpeaking` comes from voice/speaker.js, which KNOWS what it
+    // started and when it should be finished. That is why the guard below it
+    // is bounded and this one is not: the fallback reads
+    // speechSynthesis.speaking, which Chrome is known to leave stuck true
+    // after cancel(), and an unbounded check on a stuck flag would disable
+    // voice detection for the ENTIRE window - the rider talks, nothing is
+    // ever registered, and the turn runs to the hard cap and is discarded.
+    //
+    // With an authoritative answer there is nothing to be defensive about,
+    // and the microphone is never open into the app's own voice at all,
+    // because the listener waits for quiet before opening it.
+    if (opts.isAppSpeaking) {
+      if (opts.isAppSpeaking()) return;
+    } else if (openFor < SPEAKING_GUARD_MS) {
+      try {
+        if (globalThis.speechSynthesis?.speaking) return;
+      } catch { /* no speechSynthesis - nothing to exclude */ }
+    }
+
+    if (rms > peakRms) peakRms = rms;
 
     if (rms > SILENCE_RMS) {
       lastVoiceAt = Date.now();
       heardVoice = true;
-    } else if (heardVoice && Date.now() - lastVoiceAt > SILENCE_TIMEOUT_MS) {
-      // FR-17: 5s of silence after speech ends the turn.
+    } else if (
+      heardVoice
+      && openFor > (opts.minListenMs ?? MIN_LISTEN_MS)
+      && Date.now() - lastVoiceAt > SILENCE_TIMEOUT_MS
+    ) {
+      // FR-17: 5s of silence after speech ends the turn - but never before
+      // the rider has had a real window to start in.
       stoppedBy = 'silence';
       stop();
     }

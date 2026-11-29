@@ -8,10 +8,9 @@
  *
  * States: idle -> listening -> thinking -> answering -> idle
  */
-import { recordUtterance, recorderSupported } from '../voice/recorder.js';
-import { listenOnce, webSpeechSupported } from '../voice/webSpeech.js';
-import { speak, stopSpeaking, canSpeakLang } from '../voice/tts.js';
-import { chimeListening, chimeStopped, chimeAlert, chimeConfirm, BT_SWITCH_DELAY_MS } from '../voice/chime.js';
+import { createListener, ENDED } from '../voice/listener.js';
+import { createSpeaker, PRIORITY } from '../voice/speaker.js';
+import { canSpeakLang } from '../voice/tts.js';
 import { matchIntent, isCancel, isConfirm, detectScript, segmentByScript, readbackText, CONFIDENCE_THRESHOLD } from '../intent/localMatcher.js';
 import * as api from '../api.js';
 import * as trip from './tripContext.js';
@@ -24,8 +23,64 @@ export const STATES = {
   ANSWERING: 'answering',
 };
 
+/**
+ * The most times the app may ask the rider for anything about ONE question.
+ *
+ * FR-20 says two strikes and help, but "a strike" was counted in three
+ * places that could not see each other - the failure ladder, the readback
+ * ladder, and the speech-to-text fallback - so a single misunderstood
+ * question could spend four prompts and three open microphones before it
+ * gave up. Reported as: "I was asked to say that again, and it gave no time
+ * to say anything."
+ *
+ * This is the budget for the whole question, whatever the reason for asking.
+ * Spending it ends the question with something useful instead of another
+ * request the rider has already failed to satisfy twice.
+ */
+const MAX_PROMPTS_PER_QUESTION = 2;
+
+/**
+ * Triggers that CONTINUE the question already in flight rather than starting
+ * a new one.
+ *
+ * The distinction is what makes the budget above mean anything: a rider
+ * tapping the button again is owed a fresh start, while the app reopening the
+ * microphone because it failed to understand is still working on the same
+ * question and must not reset its own allowance for doing so.
+ */
+const CONTINUATION_TRIGGERS = new Set([
+  'retry',            // FR-18: "Say that again?"
+  'stt-fallback',     // the transcriber failed; "One moment. Say that again?"
+  'readback-listen',  // "Did you say X?" / "Yes or no?"
+  'readback-retry',   // the readback was refused
+  'confirm-listen',   // FR-26: waiting for a yes on a state-changing action
+  'webspeech-reopen', // retained for logs; the listener now handles this itself
+]);
+
 /** FR-20: after this many consecutive failures, stop asking the rider to repeat. */
 const MAX_CONSECUTIVE_FAILURES = 2;
+
+/**
+ * How long a failure stays "consecutive".
+ *
+ * FR-20 is about two misunderstandings IN A ROW - a rider the app is actively
+ * failing to understand right now. The counter only ever reset on a successful
+ * answer, so a failure from ten minutes ago stayed on the books indefinitely
+ * and combined with one unrelated hiccup to trigger the two-strike fallback
+ * immediately. The rider got "Didn't catch that" on what was, to them, their
+ * first failure of the conversation.
+ *
+ * That is how one unanswerable question made the whole app feel broken: the
+ * question could never succeed, so the counter could never clear, and every
+ * attempt after the first went straight to the fallback.
+ *
+ * 90 seconds is sized from the turn it has to span. A failed turn runs to
+ * about 20s at worst - up to 12s of recording, ~2.5s of transcription, and the
+ * spoken re-prompt - so two genuinely consecutive failures can sit 40s apart.
+ * 90s covers that with room, and still treats a failure from two minutes ago
+ * as the separate event it is.
+ */
+const FAILURE_DECAY_MS = 90_000;
 
 /**
  * How many dismissals in a row before the app stops reopening the microphone.
@@ -48,6 +103,25 @@ export function createMachine(deps = {}) {
   // overwrite it, which is why only storeAnswer() writes to it.
   let lastSpokenText = '';
   let consecutiveFailures = 0;
+  /** When the last failure landed, for FAILURE_DECAY_MS. */
+  let lastFailureAt = 0;
+
+  /**
+   * Who opened the microphone that is currently open, and whether the rider
+   * has started talking into it.
+   *
+   * Proactive guidance may pre-empt a listening window, but ONLY one the app
+   * opened for itself. A window the rider asked for - a tap, the handlebar
+   * button, or the one that follows "Say that again?" - is a promise that we
+   * are waiting for them, and a turn call that cuts it off is the app talking
+   * over the person it just asked to speak.
+   */
+  let listeningTrigger = null;
+  let heardVoiceThisWindow = false;
+  /** Matches SILENCE_RMS in voice/recorder.js. */
+  const VOICE_RMS = 0.015;
+  /** Injectable clock, so the decay can be tested without waiting 90 seconds. */
+  const nowMs = () => deps.now?.() ?? Date.now();
 
   // FR-26: a state-changing action waits here for an explicit yes.
   let pendingAction = null;
@@ -104,33 +178,98 @@ export function createMachine(deps = {}) {
   let sttEngine = 'gemini';
 
   /**
-   * Whether Gemini speech-to-text is usable THIS SESSION.
+   * Which turn is current.
    *
-   * This exists because the two engines capture audio in completely different
-   * ways, and the choice has to be made BEFORE the microphone opens:
-   *
-   *   Gemini    we record a clip with MediaRecorder, then upload it.
-   *   Web Speech  recognises LIVE audio and cannot be handed a stored clip.
-   *
-   * The old flow recorded first and only fell back to Web Speech after the
-   * upload failed - which opened the microphone a SECOND time, during the
-   * "Thinking" state, and threw the rider's actual question away. On screen
-   * the app said it was transcribing while it was in fact listening, and the
-   * only words that counted were the ones spoken after the label said it had
-   * stopped listening. That is the desync this latch removes.
-   *
-   * Seeded from /health (no key = never try Gemini) and latched off after a
-   * failure, so a session pays the cost of discovering this at most once.
+   * Every turn gets an id, and every step of that turn checks the id it was
+   * born with before it acts. The abort signal alone was not enough: each
+   * check read the machine's CURRENT controller, so once a new turn replaced
+   * it, the old turn's checks saw a fresh un-aborted signal and carried on.
+   * Two turns then ran side by side, both believing they were the only one,
+   * and both spoke. That is the top of the chain for "the voice asks me to
+   * take a u-turn after the map has already passed it".
    */
-  let geminiSttOk = true;
-  const geminiSttUsable = () =>
-    geminiSttOk &&
-    deps.getGeminiAvailable?.() !== false &&
-    // deps.recordUtterance is the test seam. If one is injected, a recorder
-    // exists by definition - checking the real MediaRecorder here would send
-    // every test down the Web Speech branch and quietly stop exercising the
-    // seam at all.
-    (Boolean(deps.recordUtterance) || recorderSupported());
+  let turnSeq = 0;
+  let currentTurn = 0;
+  /** Prompts spent on the question in flight. See MAX_PROMPTS_PER_QUESTION. */
+  let promptsThisQuestion = 0;
+
+  /**
+   * THE TWO PIPELINES.
+   *
+   * The machine owns conversation policy - what to ask, when to give up, what
+   * to confirm - and nothing else. How a microphone is opened and how a voice
+   * comes out of the helmet are now whole subsystems with one owner each, and
+   * this file no longer knows which speech-to-text engine is in use.
+   */
+  const speaker = deps.speaker || createSpeaker({ now: deps.now });
+  const listener = deps.listener || createListener({
+    speaker,
+    now: deps.now,
+    btDelayMs: deps.btDelayMs,
+    transcribe: (blob, o) => api.transcribe(blob, o),
+    recordUtterance: deps.recordUtterance, // test seam
+    listenOnce: deps.listenOnce,           // test seam
+    getLanguages: () => deps.getLanguages?.() || {},
+    getVocabulary: () => deps.getVocabulary?.(),
+    getGeminiAvailable: () => deps.getGeminiAvailable?.(),
+    onDegraded: (d) => deps.onDegraded?.(d),
+    onLevel: (rms) => {
+      // Once the rider is talking, nothing pre-empts this window.
+      if (rms > VOICE_RMS) heardVoiceThisWindow = true;
+      deps.onLevel?.(rms);
+    },
+    onPartial: (text) => {
+      if (String(text || '').trim()) heardVoiceThisWindow = true;
+      deps.onTranscript?.(text, { pass: 1, engine: 'webspeech', partial: true });
+    },
+  });
+
+  /**
+   * FR-12: reply in English for English or code-mixed input; in Hindi, Tamil
+   * or Kannada only for single-language input, else fall back to en-IN.
+   *
+   * This was specified and never implemented on the output side - every
+   * reply went out in the configured primary language regardless of what the
+   * rider had just spoken. A rider who asks entirely in Tamil and is answered
+   * in English has been understood but not answered, and the mismatch reads
+   * as the app not having understood at all.
+   *
+   * Code-mixed stays English deliberately: "Anna Salai வழியா" read by a Tamil
+   * voice mispronounces the English half, and the place names are the part
+   * the rider most needs to recognise.
+   */
+  function replyLang(transcript) {
+    const langs = deps.getLanguages?.() || {};
+    const primary = langs.primary || 'en-IN';
+    const text = String(transcript || '').trim();
+    if (!text) return primary;
+
+    const runs = segmentByScript(text).filter((r) => r.lang);
+    const distinct = new Set(runs.map((r) => r.lang.split('-')[0]));
+    if (distinct.size !== 1) return primary;           // mixed, or nothing to go on
+
+    const only = runs[0].lang;
+    if (only.split('-')[0] === 'en') return primary;   // English input
+    // A single non-English script, and a voice that can actually pronounce
+    // it. Without the voice check this produces silence, which is worse than
+    // answering in the wrong language.
+    return canSpeakLang(only) ? only : primary;
+  }
+
+  /**
+   * WHICH ENGINE IS NO LONGER THIS FILE'S BUSINESS.
+   *
+   * Engine choice, the latch that follows a failure, the cooldown that undoes
+   * it and the reason string the rider reads all moved into
+   * voice/listener.js. They belong together, they were four variables here
+   * that only made sense as one, and every one of the symptoms traced back to
+   * this file's two capture branches disagreeing about them.
+   *
+   * What the machine still needs to know is one question - did this listening
+   * window produce something usable - which listen() answers for both
+   * engines in the same words.
+   */
+
 
   const setState = (s) => {
     state = s;
@@ -183,11 +322,20 @@ export function createMachine(deps = {}) {
   }
 
   /** Speak an answer and settle back to idle. */
-  async function say(text, { store = true, lang } = {}) {
+  async function say(text, { store = true, lang, priority = PRIORITY.ANSWER } = {}) {
     setState(STATES.ANSWERING);
+    const r = await speaker.say(text, {
+      lang: lang || deps.getLanguages?.().primary || 'en-IN', priority,
+    });
+    // Refused: something more important is talking. Storing it would make
+    // "repeat" replay a line the rider never heard.
+    if (r?.spoken === false) {
+      setState(STATES.IDLE);
+      return false;
+    }
     if (store) storeAnswer(text);
-    await speak(text, { lang: lang || deps.getLanguages?.().primary || 'en-IN' });
     setState(STATES.IDLE);
+    return true;
   }
 
   /**
@@ -195,8 +343,8 @@ export function createMachine(deps = {}) {
    * updates lastSpokenText, so "repeat" afterwards repeats the ALERT.
    */
   async function interrupt(alertText) {
-    stopSpeaking();
-    chimeAlert();
+    speaker.stop();
+    speaker.chime('alert');
     abort?.abort();
     logInteraction({
       trigger: 'alert',
@@ -207,7 +355,7 @@ export function createMachine(deps = {}) {
       matchedTool: 'safety_alert',
       matchMethod: 'direct',
     });
-    await say(alertText);
+    await say(alertText, { priority: PRIORITY.ALERT });
   }
 
   /**
@@ -235,7 +383,20 @@ export function createMachine(deps = {}) {
     if (state === STATES.THINKING || state === STATES.ANSWERING) return false;
     if (state === STATES.LISTENING) {
       if (pendingReadback || pendingAction) return false;
-      // Close the microphone we opened for a question that has not arrived.
+
+      // Only a window the APP opened for itself may be cut short, and only
+      // before the rider has started talking into it.
+      //
+      // Reported from use: "I was asked to say that again, and it gave no
+      // time to say anything." A guidance call falls due while a failed turn
+      // is being handled, the machine returns to LISTENING, and this aborted
+      // the microphone a fraction of a second after the rider was asked to
+      // speak. Being asked to repeat yourself and then cut off is worse than
+      // the original failure.
+      const riderAsked = listeningTrigger !== 'always_on';
+      if (riderAsked || heardVoiceThisWindow) return false;
+
+      // Hands-free, silent so far: nobody is mid-sentence, so take the turn.
       abort?.abort();
     }
 
@@ -251,13 +412,18 @@ export function createMachine(deps = {}) {
 
     // Stored like any other answer, so "repeat" right after a turn call
     // repeats the turn call (FR-13, FR-16).
-    await say(text);
-    return true;
+    //
+    // GUIDANCE priority is the backstop under the state checks above. Those
+    // read the machine's state, which is a snapshot: between the check and
+    // the utterance an alert can land, and the speaker is the only thing that
+    // sees it. If it refuses, the line was not spoken and must stay due.
+    const said = await say(text, { priority: PRIORITY.GUIDANCE });
+    return said !== false;
   }
 
   /** FR-19: stop at once, reopen listening. */
   async function cancel() {
-    stopSpeaking();
+    speaker.stop();
     abort?.abort();
     pendingAction = null;
     pendingReadback = null;
@@ -267,12 +433,12 @@ export function createMachine(deps = {}) {
     // speaking: every escape phrase is itself a cancel. Stop offering.
     if (consecutiveDismissals >= MAX_DISMISSALS) {
       consecutiveDismissals = 0;
-      await speak('Okay. Tap when you need me.', { lang: deps.getLanguages?.().primary });
+      await speaker.say('Okay. Tap when you need me.', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
       setState(STATES.IDLE);
       return undefined;
     }
 
-    await speak('Okay, ask again', { lang: deps.getLanguages?.().primary });
+    await speaker.say('Okay, ask again', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
     setState(STATES.IDLE);
     return start({ trigger: 'cancel-reopen' });
   }
@@ -315,7 +481,18 @@ export function createMachine(deps = {}) {
    * six exchanges, so a smarter fallback could lean on the topic already
    * under discussion. Not built - see README, "Known gaps".
    */
-  async function giveUpAndHelp(t0) {
+  /**
+   * The prefix tells the rider WHY they are getting something they did not
+   * ask for. "Didn't catch that" is a lie when they confirmed the readback
+   * word for word, and a rider who is told they were misheard will repeat
+   * themselves - into a question the app still cannot answer.
+   */
+  const GIVE_UP_PREFIX = {
+    misheard: "Didn't catch that.",
+    confirmed: "I can't answer that.",
+  };
+
+  async function giveUpAndHelp(t0, { reason = 'misheard' } = {}) {
     const ctx = deps.getContext?.() || {};
     let next = 'Next: keep going straight';
     try {
@@ -327,7 +504,11 @@ export function createMachine(deps = {}) {
       if (r.spokenText) next = r.spokenText;
     } catch { /* fall through to the generic line */ }
 
-    const text = `Didn't catch that. ${next}`;
+    // Capped as a whole: `next` is already under 15 words, and the prefix
+    // pushes the pair over NFR-07 on the longest street names.
+    const words = `${GIVE_UP_PREFIX[reason] || GIVE_UP_PREFIX.misheard} ${next}`
+      .trim().split(/\s+/).filter(Boolean);
+    const text = words.length <= 15 ? words.join(' ') : `${words.slice(0, 15).join(' ')}.`;
     logInteraction({
       trigger: 'auto', mode: ctx.mode, speedKmh: ctx.speedKmh,
       sttEngine, failureType: 'gave_up', consecutiveFailures,
@@ -339,7 +520,7 @@ export function createMachine(deps = {}) {
   }
 
   /** One failure step: either ask once more (FR-18) or give up helpfully (FR-20). */
-  async function handleFailure({ failureType, transcript, t0, ctx }) {
+  async function handleFailure({ failureType, transcript, t0, ctx, final = false }) {
     // A readback that cannot be confirmed must never trap the rider into
     // re-asking the whole question - that is the loop this caused in the
     // demo. Prompt once for a plain yes/no, then stop gating and just answer,
@@ -347,31 +528,70 @@ export function createMachine(deps = {}) {
     // to confirmation. The on-screen Yes/No buttons stay live throughout.
     if (pendingReadback) {
       const asked = pendingReadback;
-      if (readbackPrompts < 1) {
+      if (readbackPrompts < 1 && promptsThisQuestion < MAX_PROMPTS_PER_QUESTION) {
         readbackPrompts += 1;
-        await speak('Yes or no?', { lang: deps.getLanguages?.().primary });
+        promptsThisQuestion += 1;
+        await speaker.say('Yes or no?', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
         return start({ trigger: 'readback-listen' });
       }
       readbackPrompts = 0;
       pendingReadback = null;
       // Answer it anyway. The FR-11 echo still states what was understood.
+      //
+      // finalAttempt matters here. The rider has already been asked twice -
+      // "Did you say X?" and "Yes or no?" - and if this resolution ALSO fails
+      // it used to fall into a fresh failure ladder: "Say that again?", a
+      // third listening window, and only then the fallback. Four prompts and
+      // three open microphones for one misunderstood question, when FR-20
+      // says two strikes and help.
+      //
+      // Worse, "Say that again?" at that point asks the rider to restate the
+      // original QUESTION, which they were never being asked about - they
+      // were answering yes or no. It reads as the app losing the thread.
       return resolve(asked.transcript, {
-        t0: asked.t0, clip: asked.clip, ctx: ctx || deps.getContext?.() || {},
-        triedSecondLanguage: true, skipReadback: true,
+        t0: asked.t0, clip: asked.clip, fromMic: asked.fromMic,
+        ctx: ctx || deps.getContext?.() || {},
+        triedSecondLanguage: true, skipReadback: true, finalAttempt: 'exhausted',
       });
     }
+
+    // Stale failures are not consecutive ones. Without this the count only
+    // ever cleared on a successful answer, so a question the app could never
+    // answer left it pinned at 1 forever and every later attempt went straight
+    // to the two-strike fallback.
+    const at = nowMs();
+    const decayed = consecutiveFailures > 0 && at - lastFailureAt > FAILURE_DECAY_MS;
+    if (decayed) consecutiveFailures = 0;
+    lastFailureAt = at;
 
     consecutiveFailures += 1;
     logInteraction({
       trigger: 'voice', mode: ctx.mode, speedKmh: ctx.speedKmh,
       sttEngine, transcript, failureType, consecutiveFailures,
+      // Recorded so the telemetry shows WHY a turn was treated as a first
+      // strike: without it a log of two failures and no fallback looks wrong.
+      ...(decayed ? { failureCountDecayed: true } : {}),
       latencyTotalMs: Date.now() - t0,
     });
 
-    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return giveUpAndHelp(t0);
+    // `final` means the caller has already exhausted the rider's patience on
+    // this question. Prompting again would be asking for input we have
+    // decided not to act on, which is the thing a rider at 50 km/h least
+    // needs: a question that costs attention and changes nothing.
+    if (
+      final
+      || consecutiveFailures >= MAX_CONSECUTIVE_FAILURES
+      // The rider has already been asked twice about this one question, by
+      // whichever of the three ladders got there first. Asking a third time
+      // is asking for attention we have decided not to act on.
+      || promptsThisQuestion >= MAX_PROMPTS_PER_QUESTION
+    ) {
+      return giveUpAndHelp(t0, { reason: final === 'confirmed' ? 'confirmed' : 'misheard' });
+    }
 
     // FR-18: one clarifying question, then listen once more.
-    await speak('Say that again?', { lang: deps.getLanguages?.().primary });
+    promptsThisQuestion += 1;
+    await speaker.say('Say that again?', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
     return start({ trigger: 'retry' });
   }
 
@@ -398,33 +618,69 @@ export function createMachine(deps = {}) {
       return resolve(asked.transcript, {
         t0: asked.t0,
         clip: asked.clip,
+        fromMic: asked.fromMic,
         ctx: ctx || deps.getContext?.() || {},
         triedSecondLanguage: true,
         skipReadback: true,
+        // The rider has just confirmed this is what they said. If it cannot
+        // be answered, asking them to repeat it is the one response that
+        // cannot possibly help.
+        finalAttempt: 'confirmed',
       });
     }
 
     // Anything that is not a clear yes means "wrong, let me re-ask". Acting on
     // an unconfirmed question is the exact failure this feature prevents, so a
     // vague answer must never fall through to a tool.
-    stopSpeaking();
+    speaker.stop();
     consecutiveDismissals += 1;
 
     // The loop the rider reported: saying "never mind" to a readback produced
     // another readback of "never mind", forever. Give up gracefully.
     if (consecutiveDismissals >= MAX_DISMISSALS) {
       consecutiveDismissals = 0;
-      await speak('Okay. Tap when you need me.', { lang: deps.getLanguages?.().primary });
+      await speaker.say('Okay. Tap when you need me.', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
       setState(STATES.IDLE);
       return undefined;
     }
 
-    await speak('Okay, ask again', { lang: deps.getLanguages?.().primary });
+    await speaker.say('Okay, ask again', { lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT });
     setState(STATES.IDLE);
     return start({ trigger: 'readback-retry' });
   }
 
-  async function resolve(transcript, { t0, clip, ctx, triedSecondLanguage = false, skipReadback = false }) {
+  async function resolve(transcript, {
+    t0, clip, ctx, triedSecondLanguage = false, skipReadback = false,
+    /**
+     * Did these words come from a live microphone this turn?
+     *
+     * FR-21's second pass can re-read a stored clip, but when there is no
+     * clip the only way to try again is to listen again - and that is only
+     * meaningful if the rider is actually there, mid-turn, having just
+     * spoken. A demo chip has no rider and no audio: reopening the
+     * microphone for one asks a question nobody was asked.
+     *
+     * This used to be decided by whether the browser had Web Speech at all,
+     * which is not the same question. It happened to be false in the test
+     * runner, and true in the browser - so in a real browser a chip in the
+     * wrong script DID open the microphone.
+     */
+    fromMic = false,
+    /**
+     * The LAST attempt at this question, and WHY it is the last - there is no
+     * point asking the rider for anything else, so a failure here goes
+     * straight to the help instead of opening a fresh failure ladder.
+     *
+     *   'confirmed' the rider said yes to the readback. We know exactly what
+     *               they said; we just cannot answer it.
+     *   'exhausted' the readback was never confirmed and has given up.
+     *
+     * The distinction is audible. "Say that again?" after a confirmed yes is
+     * nonsense - repeating it cannot help - and so is "Didn't catch that",
+     * because we did catch it.
+     */
+    finalAttempt = false,
+  }) {
     // A live readback consumes this turn and nothing else. Checked BEFORE
     // isCancel, because here "no" does not mean "cancel everything" - it
     // means "that is not what I said", which reopens listening instead.
@@ -479,29 +735,32 @@ export function createMachine(deps = {}) {
           });
           if (second.transcript && second.transcript !== transcript) {
             deps.onTranscript?.(second.transcript, { pass: 2, lang: hint, engine: 'gemini' });
-            return resolve(second.transcript, { t0, clip, ctx, triedSecondLanguage: true });
+            return resolve(second.transcript, { t0, clip, ctx, triedSecondLanguage: true, fromMic });
           }
         } catch { /* fall through - counts as a failure below */ }
-      } else if (webSpeechSupported() && script.wrongScript) {
-        // Web Speech cannot re-process audio, so listen once more instead -
-        // and the screen must SAY so. Listening under a "Thinking" label is
-        // the same desync as the old STT fallback: the rider talks into a mic
-        // the app is not admitting to, or stays quiet while it waits.
+      } else if (fromMic && script.wrongScript) {
+        // No clip to re-read - the browser recogniser does not keep one - so
+        // the rider has to say it again, in the language we now think they
+        // were speaking. The screen must SAY so: listening under a "Thinking"
+        // label is the desync that made riders talk into a microphone the app
+        // was not admitting to.
+        //
+        // This goes through the ordinary listening window rather than calling
+        // the recogniser directly, so the second pass gets the same chime,
+        // the same quiet-before-open rule and the same definition of silence
+        // as the first. It used to get none of them.
+        const mine = currentTurn;
         setState(STATES.LISTENING);
-        chimeListening();
-        try {
-          const again = await listenOnce({
-            lang: hint,
-            signal: abort?.signal,
-            onPartial: (text) => deps.onTranscript?.(text, { pass: 2, lang: hint, engine: 'webspeech', partial: true }),
-          });
-          setState(STATES.THINKING);
-          if (again.transcript) {
-            deps.onTranscript?.(again.transcript, { pass: 2, lang: hint, engine: 'webspeech' });
-            return resolve(again.transcript, { t0, clip, ctx, triedSecondLanguage: true });
-          }
-        } catch {
-          setState(STATES.THINKING); /* fall through */
+        const again = await listener.listen({
+          signal: abort?.signal,
+          purpose: 'question',
+          lang: hint,
+        });
+        if (mine !== currentTurn) return undefined;
+        setState(STATES.THINKING);
+        if (again.transcript) {
+          deps.onTranscript?.(again.transcript, { pass: 2, lang: hint, engine: again.engine });
+          return resolve(again.transcript, { t0, clip: again.clip, ctx, triedSecondLanguage: true, fromMic: true });
         }
       }
     }
@@ -524,7 +783,7 @@ export function createMachine(deps = {}) {
     const cmode = confirmMode();
     const wantReadback = cmode === 'always' || (cmode === 'unsure' && unmatched);
     if (!skipReadback && wantReadback && transcript.trim()) {
-      pendingReadback = { transcript, t0, clip };
+      pendingReadback = { transcript, t0, clip, fromMic };
       readbackPrompts = 0;
 
       // ONE voice for the whole readback: the app's primary language.
@@ -543,9 +802,12 @@ export function createMachine(deps = {}) {
         .every((r) => !r.lang || r.lang.split('-')[0] === primaryBase);
       setState(STATES.ANSWERING);
       if (spokenText && readable) {
-        await speak(`Did you say ${spokenText}?`, { lang: primary });
+        // Capped like any other utterance: a readback quotes the rider
+        // verbatim, so without a cap here one rambling question becomes one
+        // rambling prompt, and NFR-07 is a pass/fail requirement.
+        await speaker.say(`Did you say ${spokenText}?`, { lang: primary, priority: PRIORITY.PROMPT });
       } else {
-        await speak('Did you say that? Say yes or no.', { lang: primary });
+        await speaker.say('Did you say that? Say yes or no.', { lang: primary, priority: PRIORITY.PROMPT });
       }
       setState(STATES.IDLE);
       return start({ trigger: 'readback-listen' });
@@ -570,7 +832,7 @@ export function createMachine(deps = {}) {
       if (r.lowConfidence || !r.spokenText) {
         // No tool chosen: the FR-18 low-confidence signal, since the
         // transcriber gives us no confidence score of its own.
-        return handleFailure({ failureType: 'low_confidence', transcript, t0, ctx });
+        return handleFailure({ failureType: 'low_confidence', transcript, t0, ctx, final: finalAttempt });
       }
       return deliver(r, { transcript, t0, ctx, matchMethod: 'gemini', confidence: local?.score ?? 0 });
     } catch (e) {
@@ -586,7 +848,7 @@ export function createMachine(deps = {}) {
       }
       return handleFailure({
         failureType: e.body?.error === 'no_gemini_key' ? 'no_key' : e.status === 429 ? 'quota' : 'intent_error',
-        transcript, t0, ctx,
+        transcript, t0, ctx, final: finalAttempt,
       });
     }
   }
@@ -642,204 +904,164 @@ export function createMachine(deps = {}) {
       latencySpeechEndToAnswerMs: Date.now() - t0,
       latencyTotalMs: Date.now() - t0,
     });
-    return say(text, { store: !r.doNotStore }); // FR-16
+    // FR-12: single-language question, single-language answer.
+    return say(text, { store: !r.doNotStore, lang: replyLang(transcript) }); // FR-16
   }
 
   /**
-   * Begin a turn: chime, record, transcribe, resolve.
+   * Begin a turn: open a listening window, and act on whatever comes back.
+   *
    * FR-05: tap, handlebar BLE key, or the simulated wake word.
+   *
+   * This function used to contain the whole input pipeline twice - once for
+   * each speech-to-text engine - and the two copies disagreed about when to
+   * chime, what counted as silence, how long a window had to stay open and
+   * which failures deserved a retry. Every bug fix landed on one copy. The
+   * capture logic now lives in voice/listener.js, which answers the only
+   * question this function actually has: did that window produce something
+   * usable, and if not, why not.
    */
   async function start({ trigger = 'button' } = {}) {
-    if (state === STATES.LISTENING) return;
+    if (state === STATES.LISTENING) return undefined;
+
+    /**
+     * Claim the turn.
+     *
+     * Re-entry was previously guarded only against LISTENING, so a handlebar
+     * press or an always-on re-arm during THINKING started a SECOND turn
+     * which replaced `abort` with a fresh controller. Every in-flight check
+     * in the first turn then read that new, un-aborted signal, concluded it
+     * was still the current turn, and carried on to speak. Two turns ran side
+     * by side, each certain it was the only one.
+     *
+     * The id is what the signal could not be: it is captured per turn and
+     * never reassigned, so a stale turn can always tell that it is stale.
+     */
+    const mine = ++turnSeq;
+    currentTurn = mine;
+    const stale = () => mine !== currentTurn;
     abort?.abort();
-    abort = new AbortController();
+    const myAbort = new AbortController();
+    abort = myAbort;
+
+    // A new question gets a fresh prompt budget. Continuing one does not -
+    // that is the whole point of the budget (see MAX_PROMPTS_PER_QUESTION).
+    if (!CONTINUATION_TRIGGERS.has(trigger)) promptsThisQuestion = 0;
 
     const ctx = deps.getContext?.() || {};
     const t0 = Date.now();
+    listeningTrigger = trigger;
+    heardVoiceThisWindow = false;
     setState(STATES.LISTENING);
 
-    // FR-07: chime AFTER the Bluetooth audio switch, or the rider starts
-    // talking into a mic that is not live yet.
-    await new Promise((r) => setTimeout(r, deps.btDelayMs ?? BT_SWITCH_DELAY_MS));
-    // A readback reopens the mic for a yes/no, not for a new question - say
-    // so with a different chime.
-    if (trigger === 'readback-listen') chimeConfirm();
-    else chimeListening();
-    const listenReadyAt = Date.now();
-
-    let transcript = '';
-
-    // THE ENGINE IS CHOSEN HERE, before a single byte is captured, because
-    // the two engines listen in incompatible ways. See geminiSttOk above.
-    const useGemini = geminiSttUsable();
-
+    let heard;
     try {
-      if (useGemini) {
-        // ---- Gemini path -------------------------------------------------
-        // Record a clip, close the microphone, THEN upload it.
-        let clip = null;
-        try {
-          // deps.recordUtterance is a test seam - the app never passes it.
-          clip = await (deps.recordUtterance || recordUtterance)({
-            signal: abort.signal,
-            onLevel: deps.onLevel,
-            onSilenceStop: () => chimeStopped(), // FR-17
-          });
-        } catch {
-          clip = null;
-        }
-
-        const speechEndAt = Date.now();
-
-        if (clip && !clip.heardVoice) {
-          // FR-17: silence - chime already played, just stop. Not a failure.
-          setState(STATES.IDLE);
-          logInteraction({
-            trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
-            failureType: 'silence', consecutiveFailures,
-            latencyTriggerToListenMs: listenReadyAt - t0,
-          });
-          return undefined;
-        }
-
-        // A turn aborted on purpose (the Yes/No buttons, a new question, an
-        // alert) is NOT a failure. Without this the abort fired by a button
-        // press came back as a spurious "Say that again?".
-        if (abort?.signal?.aborted) return undefined;
-
-        // The microphone is CLOSED from this line on, so the label is now
-        // telling the truth. Nothing below reopens it within this turn.
-        setState(STATES.THINKING);
-
-        if (!clip?.blob?.size) return sttFallback(null);
-
-        try {
-          const r = await api.transcribe(clip.blob, {
-            vocabulary: deps.getVocabulary?.(), // FR-09
-            signal: abort.signal,
-          });
-          transcript = r.transcript || '';
-          sttEngine = 'gemini';
-        } catch (e) {
-          if (abort?.signal?.aborted) return undefined;
-          return sttFallback(e);
-        }
-
-        deps.onTranscript?.(transcript, { pass: 1, engine: sttEngine, noiseDb: clip?.peakDb });
-
-        if (!transcript.trim()) {
-          return handleFailure({ failureType: 'no_transcript', transcript: '', t0: speechEndAt, ctx });
-        }
-
-        return await resolve(transcript, { t0: speechEndAt, clip, ctx });
-      }
-
-      // ---- Web Speech path -----------------------------------------------
-      // Recognition IS the listening window here. The microphone opens once,
-      // while the screen says Listening, and closes when the rider stops
-      // talking. There is no clip and no second capture.
-      sttEngine = 'webspeech';
-
-      if (!webSpeechSupported()) {
-        // Neither engine can hear. Failing silently looks like a dead
-        // microphone, which is the one thing a rider cannot debug at 50 km/h.
-        deps.onDegraded?.({
-          reason: 'no_voice',
-          detail: 'This browser has no speech recognition, and Gemini speech-to-text is unavailable. Use the demo-panel chips, or try Chrome.',
-        });
-        setState(STATES.IDLE);
-        return undefined;
-      }
-
-      let heard;
-      try {
-        heard = await listenOnce({
-          lang: deps.getLanguages?.().primary,
-          signal: abort.signal,
-          // Partial results go straight to the screen. Without them the
-          // Listening panel stays empty until the rider stops, which reads as
-          // "it is not hearing me" and provokes a repeat mid-sentence.
-          onPartial: (text) => deps.onTranscript?.(text, { pass: 1, engine: 'webspeech', partial: true }),
-        });
-      } catch {
-        heard = { transcript: '' };
-      }
-
-      const speechEndAt = Date.now();
-      if (abort?.signal?.aborted) return undefined;
-
-      transcript = heard.transcript || '';
-
-      if (!transcript.trim() && heard.noSpeech) {
-        // FR-17: the rider said nothing. Same outcome as the Gemini path.
-        chimeStopped();
-        setState(STATES.IDLE);
-        logInteraction({
-          trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
-          sttEngine, failureType: 'silence', consecutiveFailures,
-          latencyTriggerToListenMs: listenReadyAt - t0,
-        });
-        return undefined;
-      }
-
-      setState(STATES.THINKING);
-      deps.onTranscript?.(transcript, { pass: 1, engine: 'webspeech' });
-
-      if (!transcript.trim()) {
-        return handleFailure({ failureType: 'no_transcript', transcript: '', t0: speechEndAt, ctx });
-      }
-
-      return await resolve(transcript, { t0: speechEndAt, clip: null, ctx });
+      heard = await listener.listen({
+        signal: myAbort.signal,
+        // A readback reopens the microphone for a yes/no, not for a new
+        // question, and the rider is told which by the chime.
+        purpose: trigger === 'readback-listen' ? 'confirm' : 'question',
+      });
     } catch (e) {
       deps.onError?.(e.message || String(e));
-      setState(STATES.IDLE);
+      if (!stale()) setState(STATES.IDLE);
+      return undefined;
     }
-  }
 
-  /**
-   * Gemini speech-to-text could not transcribe this turn.
-   *
-   * Web Speech cannot be handed the clip we just recorded - it only
-   * recognises live audio - so the rider genuinely has to say it again. The
-   * old code did this silently, reopening the microphone while the screen
-   * still said "Thinking", so the rider never knew their first answer had
-   * been discarded. Say so out loud, reopen a REAL listening window, and
-   * latch the engine off so no later turn repeats the detour.
-   */
-  async function sttFallback(e) {
-    geminiSttOk = false;
+    if (stale()) return undefined;
 
-    deps.onDegraded?.(
-      e?.body?.error === 'no_gemini_key'
-        ? {
-            reason: 'no_key_stt',
-            detail: 'Switched to the browser transcriber. Gemini speech-to-text needs an API key.',
-          }
-        : {
-            reason: 'stt_failed',
-            detail: 'Gemini speech-to-text did not answer, so the browser transcriber takes over.',
-          }
-    );
-
-    if (!webSpeechSupported()) {
+    sttEngine = heard.engine || sttEngine;
+    // heard.degraded has already been reported by the listener - it owns that
+    // channel now. Forwarding it here as well would raise every banner twice.
+    if (heard.handback) {
       deps.onDegraded?.({
-        reason: 'no_voice',
-        detail: 'This browser has no speech recognition, and Gemini speech-to-text is unavailable. Use the demo-panel chips, or try Chrome.',
+        reason: 'webspeech_empty',
+        detail: `The browser transcriber heard nothing. It was being used because ${heard.handback}. The next question goes back to Gemini.`,
       });
+    }
+
+    const listenReadyAt = heard.openedAt || t0;
+    const speechEndAt = heard.closedAt || Date.now();
+
+    // The microphone is CLOSED from here on, whichever engine held it, so
+    // the label is telling the truth. Nothing below reopens it in this turn.
+    if (heard.endedBy === ENDED.ABORTED) return undefined;
+
+    if (heard.endedBy === ENDED.SILENCE) {
+      // FR-17: the rider said nothing. The stop chime has already played.
+      // Silence is not a failure and costs no strike - conflating the two is
+      // what answered a quiet moment with "Say that again?".
+      setState(STATES.IDLE);
+      logInteraction({
+        trigger, mode: ctx.mode, speedKmh: ctx.speedKmh,
+        sttEngine, failureType: 'silence', consecutiveFailures,
+        latencyTriggerToListenMs: listenReadyAt - t0,
+      });
+      return undefined;
+    }
+
+    if (heard.endedBy === ENDED.UNAVAILABLE) {
       setState(STATES.IDLE);
       return undefined;
     }
 
-    setState(STATES.IDLE);
-    await speak('One moment. Say that again?', { lang: deps.getLanguages?.().primary });
+    if (heard.endedBy === ENDED.ERROR) {
+      setState(STATES.IDLE);
+      return sttRetry(heard, { t0, ctx });
+    }
+
+    setState(STATES.THINKING);
+
+    if (heard.endedBy === ENDED.EMPTY) {
+      // Audio was captured, the rider spoke, and nothing usable came back.
+      // Unlike silence, this IS a misunderstanding.
+      return handleFailure({ failureType: 'no_transcript', transcript: '', t0: speechEndAt, ctx });
+    }
+
+    deps.onTranscript?.(heard.transcript, {
+      pass: 1, engine: heard.engine, noiseDb: heard.noiseDb,
+    });
+    return resolve(heard.transcript, { t0: speechEndAt, clip: heard.clip, ctx, fromMic: true });
+  }
+
+  /**
+   * The listening window failed in a way the rider has to pay for.
+   *
+   * A clip that could not be transcribed cannot be handed to the browser
+   * recogniser - that engine only hears live audio - so the rider genuinely
+   * has to say it again. The listener has already demoted Gemini and told the
+   * UI why; what is left is the conversation decision, which is whether the
+   * rider has any patience left to spend.
+   *
+   * The old version always asked again, on top of whatever the failure ladder
+   * and the readback ladder had already asked. That is how one misunderstood
+   * question cost four prompts.
+   */
+  async function sttRetry(heard, { t0, ctx }) {
+    if (heard.error) deps.onError?.(heard.error?.message || String(heard.error));
+
+    if (promptsThisQuestion >= MAX_PROMPTS_PER_QUESTION) {
+      return giveUpAndHelp(t0, { reason: 'misheard' });
+    }
+    promptsThisQuestion += 1;
+
+    await speaker.say('One moment. Say that again?', {
+      lang: deps.getLanguages?.().primary, priority: PRIORITY.PROMPT,
+    });
     return start({ trigger: 'stt-fallback' });
   }
+
 
   /** Stop everything (button released mid-turn, trip ended). */
   function stop() {
     abort?.abort();
-    stopSpeaking();
+    // Retire the turn id as well. Aborting alone left any step already past
+    // its last signal check free to finish and speak, seconds after the rider
+    // had stopped the app.
+    currentTurn = ++turnSeq;
+    speaker.stop();
     pendingReadback = null;
+    promptsThisQuestion = 0;
     setState(STATES.IDLE);
   }
 
@@ -888,7 +1110,7 @@ export function createMachine(deps = {}) {
       abort = new AbortController(); // ...and do NOT answer through the signal
                                      // we just aborted, or the tool call dies
                                      // and surfaces as "Say that again?".
-      stopSpeaking();
+      speaker.stop();
       return settleReadback(Boolean(confirmed));
     },
     get state() { return state; },
