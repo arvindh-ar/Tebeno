@@ -236,6 +236,39 @@ export function createMachine(deps = {}) {
    * FR-20: after two consecutive failures, stop asking the rider to repeat.
    * Speak the next turn instead, unprompted - no screen tap needed - and
    * reset the counter.
+   *
+   * WHY THE NEXT TURN, AND NOT SOMETHING ELSE
+   * -----------------------------------------
+   * We do not know what was asked - that is the whole situation - so this is
+   * a guess. It is not an arbitrary one, for three reasons.
+   *
+   * 1. It is the question riders ask most. The next turn is asked at every
+   *    junction; fare, ETA and distance-from-home are asked once or twice in
+   *    a whole trip. On frequency alone it is the best single guess.
+   *
+   * 2. The cost of guessing wrong is lopsided. Every other answer keeps: the
+   *    fare, the ETA, the clock and the distance home are all still true in
+   *    thirty seconds, and still true once the rider has pulled over. A turn
+   *    expires in metres. Guess "turn" when they wanted the fare and they
+   *    lose three seconds of audio and ask again at the next light. Guess
+   *    "fare" - or say nothing - when they wanted the turn and they miss it,
+   *    then make a late lane change to recover, which is the specific
+   *    dangerous act this product exists to remove.
+   *
+   * 3. It is the only one of the six that is useful UNASKED. An unprompted
+   *    fare is noise; an unprompted turn instruction is what any turn-by-turn
+   *    navigator would have said anyway. So the fallback degrades the app to
+   *    an ordinary navigator rather than to a broken assistant.
+   *
+   * The reply is prefixed "Didn't catch that." precisely so it cannot be
+   * mistaken for an answer to the question that was actually asked. The rider
+   * hears that it failed, and hears something useful in the same breath. The
+   * counter then resets, so asking again immediately costs nothing.
+   *
+   * Known limitation: if the rider really did ask about the fare, this is a
+   * non-sequitur and the app cannot tell. Trip context (FR-27) holds the last
+   * six exchanges, so a smarter fallback could lean on the topic already
+   * under discussion. Not built - see README, "Known gaps".
    */
   async function giveUpAndHelp(t0) {
     const ctx = deps.getContext?.() || {};

@@ -187,7 +187,32 @@ are. None of them block the demo.
    p95, not the median — one production sample in six came back at 11.4 seconds,
    and NFR-01's 4000ms p95 does not survive that.
 
-4. **The yes/no classifier costs a round trip when the word list misses.**
+4. **The two-strikes fallback ignores what was being talked about.** After two
+   failures the app speaks the next turn (FR-20). That default is deliberate —
+   it is the most-asked question, it is the only answer that decays with
+   distance rather than keeping, and it is the only one of the six that is
+   useful unasked; the reasoning is in `giveUpAndHelp` in
+   [web/src/state/machine.js](./web/src/state/machine.js). But it is still
+   topic-blind: a rider who asked twice about the fare gets a turn
+   instruction. Trip context (FR-27) already holds the last six exchanges, so
+   a fallback that stays on the topic under discussion — repeating or
+   extending the last successful answer instead — is the obvious improvement.
+
+5. **Browser-vs-Gemini transcription accuracy is claimed but not measured.**
+   The Gemini half is measured — custom vocabulary returns "Nungambakkam" and
+   "Velachery" spelled correctly ([docs/api-notes.md](./docs/api-notes.md)).
+   The browser half is an *expectation* resting on an interface fact: the Web
+   Speech API has no custom-vocabulary parameter, so the route's place names
+   cannot be supplied to it. It is unmeasured because Web Speech only
+   recognises live microphone input and cannot be handed a stored clip.
+   TESTS.txt §4b gives the method for measuring it properly.
+
+6. **Alerts have no detection behind them.** The four safety alerts are fired
+   by demo-panel buttons and nothing else — there is no hazard detection. What
+   the prototype demonstrates is the interrupt path (an alert cuts off speech
+   within 500 ms and is logged as an interruption), not the triggering.
+
+7. **The yes/no classifier costs a round trip when the word list misses.**
    Measured 2.5–3.6s. Common replies never reach the network, but an unusual
    one is correct and slow. Growing `CONFIRM_WORDS` in
    [web/src/intent/phrases.js](./web/src/intent/phrases.js) from real rider

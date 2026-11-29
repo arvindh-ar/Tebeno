@@ -314,7 +314,7 @@ S.append(table([
 ], [34 * mm, W - 34 * mm], header=False))
 
 # ---------------------------------------------------------------- problem
-S.append(P("1. The problem, stated precisely", h1))
+S.append(P("1. Problem definition", h1))
 S.append(P(
     "Gig riders are paid per trip, so time pressure is constant. Navigation is on a phone mounted at "
     "waist height or wedged in a pocket. The information a rider actually needs in motion is small and "
@@ -342,7 +342,7 @@ S.append(P("Every answer opens with a two-to-three word echo ending in a colon, 
            "confirmation turn, which at 50 km/h is time the rider does not have.", caption))
 
 # ---------------------------------------------------------------- architecture
-S.append(P("2. How it works", h1))
+S.append(P("2. System design", h1))
 S.append(P(
     "The rider presses a handlebar button or taps the screen. A chime plays after the Bluetooth audio "
     "switch settles - before that, the microphone is not live yet and the first word is lost. The clip is "
@@ -389,7 +389,7 @@ S.append(P(
     "path is the fallback that makes the system honest when the phrasing is unfamiliar or the key is "
     "absent - slower, and visibly so, but never a wrong answer delivered confidently.", caption))
 
-S.append(P("The local matcher is the architecture, not an optimisation", h2))
+S.append(P("Local matching as the primary path", h2))
 S.append(P(
     "A transcript is first matched on the device against a table of known phrasings, using exact match, "
     "whole-phrase fuzzy match, a phonetic fold, and unordered keyword groups. This costs no network call "
@@ -427,12 +427,12 @@ S.append(P(
 S.append(PageBreak())
 
 # ---------------------------------------------------------------- latency
-S.append(P("3. Measured performance, including what failed", h1))
+S.append(P("3. Measured performance", h1))
 S.append(P(
     "The specification sets a median of 2.5 seconds and a 95th percentile of 4 seconds from the end of "
     "speech to the start of the spoken answer. The following were measured on the running system.", body))
 
-S.append(P("Where time actually goes", h2))
+S.append(P("Latency breakdown", h2))
 S.append(table([
     ["Path", "Measured", "Share of questions"],
     ["Local matcher to tool, no model call", "4-110 ms", "the large majority"],
@@ -441,7 +441,7 @@ S.append(table([
     ["Gemini speech-to-text", "3,275-4,092 ms", "every spoken question"],
 ], [74 * mm, 38 * mm, W - 112 * mm]))
 
-S.append(P("The finding that changed the design", h2))
+S.append(P("The measurement that changed the design", h2))
 S.append(P(
     "A latency probe was built to find out where the model time was going. It compared a bare call with no "
     "tools and no prompt against the full production path with six tool declarations and the router prompt.", body))
@@ -459,7 +459,7 @@ S.append(P(
     "This is precisely why the local matcher exists. It is the only lever that moves the number, because it "
     "removes the round trip entirely rather than shortening it.", body))
 
-S.append(P("The tail, which medians hid", h2))
+S.append(P("Tail latency", h2))
 S.append(P("Six production-path samples across two rounds:", body))
 S.append(Paragraph("2,471 &nbsp; 2,477 &nbsp; 2,526 &nbsp; 2,622 &nbsp; 3,474 &nbsp; <b>11,381 ms</b>", mono))
 S.append(P(
@@ -472,7 +472,7 @@ S.append(P(
     "leaving the rider waiting on a straggler. And any re-measurement must report the 95th percentile over "
     "twenty samples, not a median over three.", body))
 
-S.append(P("The honest position on speech-to-text", h2))
+S.append(P("Speech-to-text: current position", h2))
 S.append(P(
     "Gemini transcription measured 3.3 to 4.0 seconds from this network, which alone exceeds the median "
     "target before any routing happens. The specification's own decision rule says Gemini stays primary "
@@ -484,7 +484,7 @@ S.append(P(
 S.append(PageBreak())
 
 # ---------------------------------------------------------------- language
-S.append(P("4. Language: the part that actually decides whether this works", h1))
+S.append(P("4. Language handling", h1))
 S.append(P(
     "Chennai riders do not speak textbook English or textbook Tamil. They code-mix inside a single "
     "sentence - an English road name inside a Tamil question. Any system that handles only clean English "
@@ -497,7 +497,7 @@ S.append(P(
     "folds the consonant substitutions a noisy helmet microphone and an Indian-accented transcript "
     "actually produce.", body))
 
-S.append(P("Three failures found by testing against reality, not assumptions", h2))
+S.append(P("Three failures found by testing against transcriber output", h2))
 S.append(P(
     "<b>Spelling drift.</b> A clip of a rider saying the Tanglish for \"how much further\" was transcribed "
     "as a different spelling from the one in the phrase table - a different first word, and a dental "
@@ -556,13 +556,36 @@ S.append(P(
     "These are the behaviours that matter at 50 km/h, and each one exists because the obvious alternative "
     "is dangerous.", body))
 
-S.append(P("Two strikes, then help anyway", h2))
+S.append(P("Two failures, then an unprompted answer", h2))
 S.append(P(
     "After two consecutive failures to understand, the app stops asking the rider to repeat and speaks the "
     "next turn unprompted, with no tap required. A rider stuck in a \"say that again?\" loop while moving is "
     "the exact failure mode this product exists to prevent.", body))
+S.append(P(
+    "Choosing the next turn is a guess - by definition, since the question was not understood - but not an "
+    "arbitrary one. It is the question riders ask most: the next turn comes up at every junction, while "
+    "fare, ETA and distance-from-home are asked once or twice in an entire trip.", body))
+S.append(P(
+    "More importantly, the cost of guessing wrong is lopsided. Every other answer keeps. The fare, the ETA, "
+    "the clock and the distance home are all still true in thirty seconds and still true once the rider has "
+    "stopped. A turn expires in metres. Guess \"turn\" when the rider wanted the fare and they lose three "
+    "seconds of audio and ask again at the next light; guess \"fare\", or say nothing at all, when they "
+    "wanted the turn and they miss it, then make a late lane change to recover - which is the specific "
+    "dangerous act this product exists to remove. Faced with an asymmetry that large, the default should "
+    "sit on the side where being wrong is cheap.", body))
+S.append(P(
+    "It is also the only one of the six answers that is useful unasked. An unprompted fare is noise; an "
+    "unprompted turn instruction is what any turn-by-turn navigator would have said anyway. So the fallback "
+    "degrades the app to an ordinary navigator rather than to a broken assistant. The reply is prefixed "
+    "\"Didn’t catch that\" so it cannot be mistaken for an answer to the question actually asked, and "
+    "the failure counter resets, so asking again immediately costs nothing.", body))
+S.append(P(
+    "The honest limit: if the rider did ask about the fare, this is a non-sequitur and the app cannot tell. "
+    "Trip context already holds the last six exchanges, so a fallback that leans on the topic under "
+    "discussion is the obvious next step. It is listed as an open improvement rather than claimed as built.",
+    caption))
 
-S.append(P("Dismissals must not trap the rider", h2))
+S.append(P("Dismissals and escape paths", h2))
 S.append(P(
     "Two infinite loops were found and fixed. Saying \"never mind\" produced a readback of \"never mind\", "
     "and every phrase a rider would naturally use to escape was itself dismissed - there was no way out by "
@@ -578,13 +601,24 @@ S.append(P(
     "recognition is itself a hazard. The mode exits below 60 km/h, deliberately asymmetric so that "
     "stop-start traffic cannot make the interface flicker, which would be a hazard of its own.", body))
 
-S.append(P("Alerts pre-empt answers", h2))
+S.append(P("Alert interruption", h2))
 S.append(P(
     "A safety alert interrupts an answer already in progress and plays within 500 milliseconds. Speech "
     "synthesis queues by default, which would make an alert wait for the sentence it is meant to "
     "pre-empt, so every utterance cancels what is playing first.", body))
+S.append(P(
+    "To be unambiguous about what this prototype does and does not do: <b>there is no hazard detection.</b> "
+    "Nothing watches the road, the route or the rider's speed and decides to warn them. The four alerts - "
+    "speed breaker, sharp turn, accident-prone stretch, police check - are fired by four buttons in the "
+    "demo panel, and that is their only trigger in the running system.", body))
+S.append(P(
+    "What is being demonstrated is therefore the interrupt path, not the detection: that an alert raised at "
+    "an arbitrary moment reliably cuts off whatever is being spoken, within the deadline, and that the "
+    "interrupted answer is correctly recorded as interrupted rather than as delivered. Real triggers would "
+    "come from road attributes and crowd-sourced incident data; wiring them in does not change the "
+    "behaviour measured here, which is the part that had to be got right first.", caption))
 
-S.append(P("Wrong instructions are worse than no instructions", h2))
+S.append(P("Correctness of spoken instructions", h2))
 S.append(P(
     "Three bugs in this class were found and fixed. The fifteen-word cap could sever a number from its "
     "unit, producing \"in 340.\" - which tells a rider 340 of nothing. Near the drop the app said \"Arrive "
@@ -599,7 +633,7 @@ S.append(P(
     "may now return no tool, and that is treated as low confidence.", body))
 
 # ---------------------------------------------------------------- resilience
-S.append(P("6. Resilience, and a misdiagnosis worth admitting", h1))
+S.append(P("6. Resilience and failure recovery", h1))
 S.append(P(
     "The public Overpass servers were unreachable throughout early development, and a cold query cost "
     "twelve seconds. Three mitigations were built: a hard 2.5-second budget per flyover question, a "
@@ -631,30 +665,50 @@ S.append(P(
 S.append(PageBreak())
 
 # ---------------------------------------------------------------- running
-S.append(P("7. Running it, with no credentials", h1))
+S.append(P("7. Operation without credentials", h1))
 S.append(P(
     "The app starts and the main screen works with no API key and no configuration file. This is not a "
     "degraded demo mode bolted on; the architecture already answers most questions without a model.", body))
 S.append(Paragraph("docker compose up --build", mono))
 S.append(P("Then open http://localhost:5173.", body))
 
-S.append(P("Exactly two features need a key", h2))
+S.append(P("The two features that require a key", h2))
 S.append(table([
     ["Feature", "Without a key"],
     ["Gemini speech-to-text",
-     "The browser's speech API transcribes instead. Worse on Chennai place "
-     "names and code-mixed speech, because it has no custom vocabulary."],
+     "The browser's speech API transcribes instead. Expected to be weaker on "
+     "Chennai place names and code-mixed speech - see the note below, which "
+     "separates what was measured from what is inferred."],
     ["Model escalation",
      "Phrasings outside the offline list are not understood. The 53 known "
      "phrasings, across four language mixes and native script, all still work."],
 ], [40 * mm, W - 40 * mm]))
+S.append(P("Measured results and stated expectations", h2))
+S.append(P(
+    "The Gemini half is measured. Transcribing a spoken clip with the route's place names supplied as "
+    "custom vocabulary returned \"Nungambakkam\" and \"Velachery\" spelled correctly - precisely the words a "
+    "general transcriber mangles. The same run also produced the Tanglish miss documented in section 4, so "
+    "these clips are not a flattering sample.", body))
+S.append(P(
+    "The browser half is <b>not</b> measured, and the comparison in the table above is an expectation "
+    "rather than a result. It rests on an interface fact, not a hunch: the Web Speech API exposes no "
+    "custom-vocabulary parameter at all, so the route's place names cannot be supplied to it by any means. "
+    "A transcriber that has not been told the word \"Nungambakkam\" is likely to do worse with it than one "
+    "that has.", body))
+S.append(P(
+    "It is left unmeasured because it cannot be measured the way the Gemini side was. The Web Speech API "
+    "recognises live microphone input and cannot be handed a stored file - the same limitation that forces "
+    "the wrong-language retry to listen again rather than re-read the clip. A fair comparison needs the "
+    "existing clips played into the microphone input of a real browser and scored by hand against the "
+    "Gemini transcripts of the same audio. That is a measurement worth doing, and until it is done the "
+    "claim is labelled as expectation.", caption))
 S.append(P(
     "Everything else is unaffected: all six tools, routing, live flyover lookups, the map, Highway Mode, "
     "alerts, saved places and telemetry. Verified keyless: the server boots, reports the key as not set, "
     "all six tools answer, routing returns real data, transcription returns a clean fallback response "
     "rather than an error, and the end-to-end suite passes fourteen of fourteen.", body))
 
-S.append(P("The app says so in five places", h2))
+S.append(P("How degraded operation is surfaced", h2))
 S.append(P(
     "A startup log line stating the key is optional; a banner on the main screen naming what still works; "
     "an in-context message at the moment something is actually degraded, giving the specific reason; an "
@@ -667,7 +721,7 @@ S.append(P(
     "Configuration loading now tolerates a missing file.", body))
 
 # ---------------------------------------------------------------- testing
-S.append(P("8. Testing", h1))
+S.append(P("8. Test coverage", h1))
 S.append(table([
     ["Suite", "Covers", "Result"],
     ["testMatcher", "Intent accuracy across four language mixes, native-script "
@@ -690,7 +744,7 @@ S.append(P(
     "triggering the microphone, and the fallback rehearsals to run before any live demo.", body))
 
 # ---------------------------------------------------------------- privacy
-S.append(P("9. Privacy", h1))
+S.append(P("9. Privacy and data handling", h1))
 S.append(P(
     "The API key exists in exactly one file on the server and is read in exactly one module. Verified by "
     "inspection of the built frontend bundle: no key, no model endpoint, no coordinates.", body))
@@ -703,7 +757,7 @@ S.append(B("On the model provider's free tier, submitted audio may be used to im
            "This must be named in the rider consent form, or billing switched, before any field test."))
 
 # ---------------------------------------------------------------- limits
-S.append(P("10. What this does not do", h1))
+S.append(P("10. Scope and limitations", h1))
 S.append(P(
     "Stating the limits is more useful to a judge than overselling the strengths.", body))
 S.append(B("<b>Position is simulated.</b> The rider's position is played back along a real route at a "
@@ -725,7 +779,7 @@ S.append(B("<b>Network is required.</b> Routing, geocoding and map tiles are liv
            "degrades gracefully without an API key; it does not fully degrade without a connection, "
            "because the disk cache starts empty on a fresh machine."))
 
-S.append(P("Closing", h1))
+S.append(P("Summary", h1))
 S.append(P(
     "The engineering claim being made here is narrow and testable: for the questions a gig rider actually "
     "asks, in the languages they actually ask them, the answer arrives fast enough to be useful in motion, "

@@ -803,8 +803,11 @@
  WHAT IS ACTUALLY LOST WITHOUT A KEY (only these two):
 
    Gemini speech-to-text   -> the browser's Web Speech API transcribes instead.
-                              Worse with Chennai place names and code-mixed
-                              speech, because it has no custom vocabulary.
+                              EXPECTED to be worse with Chennai place names and
+                              code-mixed speech, because the Web Speech API has
+                              no custom-vocabulary parameter at all, so the
+                              route's place names cannot be given to it.
+                              NOT MEASURED - see below.
    Model escalation        -> phrasings outside the offline list are not
                               understood. The ~53 known phrasings, in English,
                               Tanglish, Hinglish, Kanglish AND native script,
@@ -812,6 +815,23 @@
 
  Everything else is unaffected: all six tools, OSRM routing, Overpass flyovers,
  the map, Highway Mode, alerts, saved places, telemetry.
+
+ THAT ACCURACY CLAIM IS AN EXPECTATION, NOT A RESULT. The Gemini half is
+ measured: transcribing a spoken clip with the route's place names as custom
+ vocabulary returns "Nungambakkam" and "Velachery" spelled correctly
+ (docs/api-notes.md, and check 2.5 above). The browser half has never been
+ scored, because Web Speech recognises LIVE microphone input and cannot be
+ handed a stored file - the same limitation that makes the wrong-language
+ retry listen again instead of re-reading the clip.
+
+ TO ACTUALLY MEASURE IT, if you have time before judging:
+   1. Route the existing clips in the scratchpad (stt-tanglish, stt-place)
+      into Chrome's microphone input - a virtual audio cable, or just play
+      them through a speaker at the mic.
+   2. Unset the key so the browser engine is chosen, say each clip, and copy
+      the transcript from the demo panel.
+   3. Compare against the Gemini transcript of the SAME audio, counting place
+      names spelled wrong. That is the only honest version of this claim.
 
  WHERE THE APP SAYS SO:
    - boot log           "Gemini key: not set (OPTIONAL - runs fine without it)"
