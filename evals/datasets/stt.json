@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "Transcription eval set. SHIPS EMPTY ON PURPOSE - see below.",
+    "",
+    "Audio is the one input that cannot be written down. Every other suite here",
+    "runs from text in a JSON file; this one needs real clips of real speech, and",
+    "inventing them would make the score meaningless. So the harness is complete",
+    "and the dataset is not, which is the honest state of it.",
+    "",
+    "TO POPULATE",
+    "  1. Record short clips (2-4s) of the questions in datasets/routing.json,",
+    "     spoken the way a rider on a bike would say them: wind, traffic, helmet.",
+    "     The browser's recorder emits webm/opus; /stt accepts webm, wav, m4a.",
+    "  2. Drop them in evals/clips/ (gitignored - they are voice recordings and",
+    "     belong to whoever spoke them, not to the repo).",
+    "  3. Add a row below per clip.",
+    "",
+    "GRADING",
+    "  wer          word error rate against `reference`, after lowercasing and",
+    "               stripping punctuation. Reported as a distribution, not a",
+    "               pass/fail - a WER of 0.2 on code-mixed speech may be fine.",
+    "  keywordHit   did the words in `keywords` survive? This is the number that",
+    "               actually matters. A transcript can be 40% wrong and still",
+    "               route correctly, as long as the place name and the question",
+    "               word came through. 'Nungambakkam' surviving is worth more",
+    "               than five filler words.",
+    "  routes       does the local matcher + router land on `expectTool` given",
+    "               the transcript that came back? This is the end-to-end number:",
+    "               transcription errors only matter if they change the answer.",
+    "",
+    "The README explains why the browser-vs-Gemini comparison cannot be run from",
+    "here: the Web Speech API only accepts live microphone input and cannot be",
+    "handed a stored clip, so the two engines cannot be fed the same audio",
+    "off-line. TESTS.txt section 4b has the manual side-by-side method."
+  ],
+
+  "clips": []
+}

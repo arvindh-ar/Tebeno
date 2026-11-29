@@ -1,0 +1,45 @@
+{
+  "_comment": [
+    "Spoken-output eval set.",
+    "",
+    "The router decides WHICH tool runs; this set grades what the rider actually",
+    "hears once it has. Every reply is checked against the requirements that are",
+    "pass/fail in the SRS:",
+    "",
+    "  NFR-07  under 15 words",
+    "  FR-11   opens with a short echo naming the request",
+    "  (local)  no placeholder leaking into speech: undefined, NaN, null,",
+    "           [object Object], a bare 'in 0 meters'",
+    "",
+    "Each case names the tool directly, so no key is needed and no model runs.",
+    "That is deliberate: this suite must still work in the keyless demo path,",
+    "because a rider with no key still hears these sentences.",
+    "",
+    "context overrides are merged over the base context in suites/replies.mjs.",
+    "The awkward ones are the point - trip nearly over, no home saved, nothing",
+    "to repeat - because that is where generated sentences fall apart."
+  ],
+
+  "cases": [
+    { "id": "p01", "tool": "get_next_maneuver_details", "args": {}, "context": { "progressM": 300 }, "note": "early in route" },
+    { "id": "p02", "tool": "get_next_maneuver_details", "args": {}, "context": { "progressM": 3000 }, "note": "mid route" },
+    { "id": "p03", "tool": "get_next_maneuver_details", "args": {}, "context": { "progressM": 9400 }, "note": "past the last turn - must not say 'in 0 meters'" },
+    { "id": "p04", "tool": "get_next_maneuver_details", "args": { "aspect": "flyover" }, "context": { "progressM": 3000 }, "note": "flyover, Overpass may be down" },
+    { "id": "p05", "tool": "get_route_alternatives", "args": {}, "context": { "progressM": 3000 }, "note": "needs confirmation (FR-26)", "expectConfirmation": true },
+    { "id": "p06", "tool": "get_trip_metadata", "args": {}, "context": { "progressM": 3000 }, "note": "distance + ETA" },
+    { "id": "p07", "tool": "get_trip_metadata", "args": { "field": "fare" }, "context": { "progressM": 3000 }, "note": "fare" },
+    { "id": "p08", "tool": "get_trip_metadata", "args": {}, "context": { "progressM": 9500 }, "note": "almost arrived" },
+    { "id": "p09", "tool": "compare_destination_to_home", "args": {}, "context": {}, "note": "home saved" },
+    { "id": "p10", "tool": "compare_destination_to_home", "args": {}, "context": { "home": null }, "note": "NO home saved - must degrade, not crash" },
+    { "id": "p11", "tool": "get_local_time", "args": {}, "context": {}, "note": "clock" },
+    { "id": "p12", "tool": "repeat_last_utterance", "args": {}, "context": {}, "note": "something to repeat" },
+    {
+      "id": "p13",
+      "tool": "repeat_last_utterance",
+      "args": {},
+      "context": { "lastSpokenText": "" },
+      "note": "NOTHING to repeat - must say so, not go silent",
+      "echoOptional": "The echo exists so the rider knows WHICH question was answered. This reply answers none - there was nothing to repeat - so 'Repeating: nothing to repeat yet' would name a request that did not happen. The waiver is declared here rather than relaxing the check, so it stays in the report instead of disappearing."
+    }
+  ]
+}

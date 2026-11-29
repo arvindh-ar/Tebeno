@@ -11,7 +11,8 @@
     "install:all": "npm install && npm --prefix server install && npm --prefix web install",
     "probe": "node server/scripts/probe.mjs",
     "warm": "node server/scripts/warmCache.mjs",
-    "latency": "node server/scripts/latencyProbe.mjs"
+    "latency": "node server/scripts/latencyProbe.mjs",
+    "eval": "node evals/run.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

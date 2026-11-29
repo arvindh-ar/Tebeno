@@ -15,4 +15,12 @@ web/.env.local
 server/.cache/
 *.log
 clips/
+# ...but keep the evals clip folder itself, so a clone has somewhere to put
+# recordings and a note explaining what belongs there. Git does not descend
+# into an ignored directory, so the folder must be re-included before a rule
+# inside it can take effect. The recordings themselves stay out: they are real
+# voices and belong to whoever spoke them.
+!evals/clips/
+evals/clips/*
+!evals/clips/README.txt
 exports/
