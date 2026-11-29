@@ -12,6 +12,7 @@ import { sttRouter } from './routes/stt.js';
 import { intentRouter } from './routes/intent.js';
 import { confirmRouter } from './routes/confirm.js';
 import { audioInfo } from './gemini/transcribe.js';
+import { quotaState } from './gemini/client.js';
 import { overpassHealth, probeOverpass } from './osm/overpass.js';
 
 const app = express();
@@ -25,6 +26,9 @@ app.get('/health', (_req, res) => {
     geminiKey: hasGeminiKey(),
     models: { stt: config.gemini.sttModel, tool: config.gemini.toolModel },
     ...audioInfo(),
+    // Visible here so a demo that has gone quiet can be explained in one
+    // request, rather than by reading the server log.
+    quota: quotaState(),
     overpass: {
       ...overpassHealth(),
       // Which mirror this PROCESS is actually using. Worth exposing: `node

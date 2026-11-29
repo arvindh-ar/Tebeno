@@ -12,7 +12,10 @@
     "probe": "node server/scripts/probe.mjs",
     "warm": "node server/scripts/warmCache.mjs",
     "latency": "node server/scripts/latencyProbe.mjs",
-    "eval": "node evals/run.mjs"
+    "eval": "node evals/run.mjs",
+    "test": "npm run test:unit && npm run test:live",
+    "test:unit": "node web/scripts/testMatcher.mjs && node web/scripts/testGuidance.mjs && node web/scripts/testPipelines.mjs",
+    "test:live": "node web/scripts/testReadback.mjs && node web/scripts/testEndToEnd.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

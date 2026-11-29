@@ -49,6 +49,50 @@ const CASES = [
   ['manege estu doora', 'compare_destination_to_home', 'kn'],
   ['matte helu', 'repeat_last_utterance', 'kn'],
 
+  // --- "which way do I go", which had no coverage at all -----------------
+  ['kis taraf jaana hai', 'get_next_maneuver_details', 'hi which-way'],
+  ['Hello, kis taraf jaana hai?', 'get_next_maneuver_details', 'hi which-way, with a greeting'],
+  ['kidhar jaana hai', 'get_next_maneuver_details', 'hi which-way'],
+  ['kahan jaana hai', 'get_next_maneuver_details', 'hi which-way'],
+  ['kidhar mudun', 'get_next_maneuver_details', 'hi which-way'],
+  ['which way do i go', 'get_next_maneuver_details', 'en which-way'],
+  ['hello what is my next turn', 'get_next_maneuver_details', 'greeting + known phrase'],
+  ['hello kitna door hai', 'get_trip_metadata', 'greeting + hinglish'],
+
+  // --- "house" questions, which the generic "how far" was swallowing ------
+  ['how far is house', 'compare_destination_to_home', 'en - was get_trip_metadata'],
+  ['how far is my house', 'compare_destination_to_home', 'en - was get_trip_metadata'],
+  ['where is house', 'compare_destination_to_home', 'en'],
+  ['how far is home', 'compare_destination_to_home', 'en'],
+
+  // --- "where" in Tamil and Kannada --------------------------------------
+  // Reported from use: asking "where" in Tamil was recognised correctly by the
+  // transcriber, matched nothing locally, was declined by the model, and the
+  // rider was told to say it again - for the same question, twice.
+  ['எங்கே', 'get_next_maneuver_details', 'ta script - where'],
+  ['எங்க', 'get_next_maneuver_details', 'ta script - where (short)'],
+  ['எங்க திரும்பணும்', 'get_next_maneuver_details', 'ta script - where do i turn'],
+  ['எங்கே போகணும்', 'get_next_maneuver_details', 'ta script - where should i go'],
+  ['எந்த பக்கம்', 'get_next_maneuver_details', 'ta script - which side'],
+  ['enge', 'get_next_maneuver_details', 'ta romanised'],
+  ['enga pogonum', 'get_next_maneuver_details', 'ta romanised'],
+  ['ಎಲ್ಲಿ ಹೋಗಬೇಕು', 'get_next_maneuver_details', 'kn script - where should i go'],
+  ['elli', 'get_next_maneuver_details', 'kn romanised'],
+
+  // --- the UNDER side of the flyover question ----------------------------
+  // Reported from use: "flyover" worked, "should i go under" did not. Worse,
+  // "how far is the underpass" matched the generic "how far" and answered
+  // with the distance to the DROP - a confident wrong answer, which the
+  // model never gets a chance to correct because the matcher was sure.
+  ['should i go under', 'get_next_maneuver_details', 'en under'],
+  ['how far is the underpass', 'get_next_maneuver_details', 'en under - was get_trip_metadata'],
+  ['is there an underpass ahead', 'get_next_maneuver_details', 'en under - was get_trip_metadata'],
+  ['underpass', 'get_next_maneuver_details', 'en under bare noun'],
+  ['under or over', 'get_next_maneuver_details', 'en under - mirror of "over or under"'],
+  ['subway', 'get_next_maneuver_details', 'en under (Indian English for underpass)'],
+  ['do i go under', 'get_next_maneuver_details', 'en under'],
+  ['upar ya niche', 'get_next_maneuver_details', 'hi under'],
+
   // --- realistic mistranscriptions / noise ---
   ['wat is my next turn', 'get_next_maneuver_details', 'typo'],
   ['nxt turn', 'get_next_maneuver_details', 'clipped'],
@@ -111,9 +155,85 @@ if (failures.length) {
   console.log();
 }
 
+// --- which SIDE of the flyover was asked about ----------------------------
+// Reported from use: "Kahan hai underpass?" was answered "Flyover: ...". Same
+// tool and same answer either way, but echoing back a word the rider did not
+// say sounds like the app heard a different question.
+// --- greetings carry no intent, and used to hijack it --------------------
+// Reported from use: "Hello, kis taraf jaana hai?" was answered with the TIME.
+// "hello" folds to the same phonetic key as "helu" (Kannada for "tell"), so it
+// scored a confident 0.78 on repeat_last_utterance. Whenever the rest of the
+// sentence matched nothing, that spurious hit decided the answer.
+console.log('Greetings do not decide the intent:');
+{
+  for (const t of ['hello', 'hi', 'hey', 'namaste', 'vanakkam', 'please']) {
+    const m = matchIntent(t);
+    const ok = !m || m.score < CONFIDENCE_THRESHOLD;
+    ok ? extraPass++ : extraFail.push(`bare greeting "${t}" fired ${m?.tool}`);
+    console.log(`  ${ok ? 'OK  ' : 'FAIL'} "${t}" -> ${m ? m.tool : 'null'} (a greeting is not a command)`);
+  }
+  // ...but the greeting must not take the real question with it.
+  for (const [t, want] of [
+    ['hello how far', 'get_trip_metadata'],
+    ['namaste agla turn kahan', 'get_next_maneuver_details'],
+    ['please repeat', 'repeat_last_utterance'],
+  ]) {
+    const m = matchIntent(t);
+    const ok = m && m.tool === want && m.score >= CONFIDENCE_THRESHOLD;
+    ok ? extraPass++ : extraFail.push(`"${t}" -> ${m?.tool}`);
+    console.log(`  ${ok ? 'OK  ' : 'FAIL'} "${t}" -> ${m?.tool ?? 'null'}`);
+  }
+  // Words that only LOOK like greetings must survive.
+  const keep = matchIntent('matte helu');
+  const ok = keep && keep.tool === 'repeat_last_utterance';
+  ok ? extraPass++ : extraFail.push('"matte helu" broken by filler stripping');
+  console.log(`  ${ok ? 'OK  ' : 'FAIL'} "matte helu" still means repeat (helu is not hello)`);
+}
+console.log('');
+
+console.log('Under vs over, for the FR-11 echo:');
+{
+  const asked = (t) => matchIntent(t)?.args?.asked ?? null;
+  const cases = [
+    ['Kahan hai underpass?', 'under'],
+    ['should i go under', 'under'],
+    ['underpass', 'under'],
+    ['how far is the underpass', 'under'],
+    ['subway', 'under'],
+    // Both sides named: a genuine either-way question, so it keeps the
+    // default rather than guessing.
+    ['over or under', null],
+    ['under or over', null],
+    ['should i take the flyover', null],
+    ['flyover melaya keelaya', null],
+  ];
+  for (const [t, want] of cases) {
+    const got = asked(t);
+    const ok = got === want;
+    ok ? extraPass++ : extraFail.push(t);
+    console.log(`  ${ok ? 'OK  ' : 'FAIL'} ${String(got).padEnd(5)} "${t}"`);
+  }
+
+  // The phrase table must not be mutated by any of that.
+  const a = matchIntent('underpass');
+  const b = matchIntent('should i take the flyover');
+  const ok = !b.args.asked;
+  ok ? extraPass++ : extraFail.push('phrase table mutated by a previous match');
+  console.log(`  ${ok ? 'OK  ' : 'FAIL'} args are cloned, not the shared phrase-table object`);
+  const c = matchIntent('underpass');
+  const ok2 = a.args !== c.args;
+  ok2 ? extraPass++ : extraFail.push('two matches share one args object');
+  console.log(`  ${ok2 ? 'OK  ' : 'FAIL'} two matches do not share one args object`);
+}
+console.log('');
+
 // --- escalation: these SHOULD fall through to Gemini, not false-fire -------
 console.log('Should escalate to Gemini (no confident local match):');
 for (const t of [
+  // Bare "under" is an ordinary preposition. If it ever becomes a flyover
+  // keyword, this fires and the rider asking about TIME is told which lane
+  // to take.
+  'will it take under ten minutes',
   'can you tell me something about the weather',
   'my bike is making a strange noise',
   'and the second stop',

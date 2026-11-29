@@ -20,7 +20,7 @@
  * failure to classify - it is the honest answer when the rider said something
  * that is neither, and it is what stops the app from acting on a guess.
  */
-import { gemini, models } from './client.js';
+import { gemini, models, withDeadline, assertQuotaOpen, CONFIRM_MODEL_DEADLINE_MS } from './client.js';
 
 const SYSTEM = `You decide whether a motorbike rider's short spoken reply means YES, NO, or neither.
 
@@ -47,24 +47,39 @@ Examples:
 "never mind" -> no
 "how far is the drop" -> unclear
 "anna salai" -> unclear
-"maybe" -> unclear`;
+"maybe" -> unclear
+"wait" -> unclear
+"one second" -> unclear
+
+IMPORTANT: "I don't know" is NOT a refusal. A rider who does not know the
+answer has not said no - they have failed to answer, which is unclear.
+Reading it as no throws away the question they were being asked about:
+"pata nahi" -> unclear
+"nahi pata" -> unclear
+"theriyala" -> unclear
+"gottilla" -> unclear
+"no idea" -> unclear
+"not sure" -> unclear`;
 
 /**
  * @param {string} transcript the rider's reply
  * @returns {Promise<{answer:'yes'|'no'|'unclear', latencyMs:number}>}
  */
 export async function classifyYesNo(transcript) {
+  // Spent quota fails here, in microseconds, with the API's own wording -
+  // rather than after the full deadline with a timeout message.
+  assertQuotaOpen();
   const ai = gemini();
   const started = Date.now();
 
-  const res = await ai.interactions.create({
+  const res = await withDeadline(ai.interactions.create({
     model: models.toolModel,
     input: `${SYSTEM}\n\nRider's reply: "${String(transcript).slice(0, 200)}"\nAnswer:`,
     // Same reasoning as the tool router: this is a one-word classification,
     // and the default dynamic thinking cost ~3s per call. A rider waiting on
     // a confirmation feels every one of those seconds.
     generation_config: { thinking_level: 'minimal' },
-  });
+  }), CONFIRM_MODEL_DEADLINE_MS, 'confirm');
 
   const raw = (res.output_text ?? res.outputText ?? '').trim().toLowerCase();
   // Substring rather than equality: a model that answers "yes." or "Answer:

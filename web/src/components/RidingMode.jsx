@@ -45,6 +45,29 @@ const STATE_COLOR = {
  * on day one - needs the key while the thing is actually happening, not in a
  * manual. Each hint is shown for exactly as long as its indicator is live.
  */
+/**
+ * The headline on the degraded banner.
+ *
+ * This used to be the literal string "API key not set", whatever had actually
+ * gone wrong. A recording that captured no audio, a transcriber that timed
+ * out, a browser with no speech recognition - all of them announced a missing
+ * key. Riders and judges then went looking for a configuration problem that
+ * did not exist, while the real cause went unreported. The detail line below
+ * it was correct the whole time; only the heading lied.
+ */
+const DEGRADED_TITLE = {
+  no_key: 'API key not set',
+  no_key_stt: 'API key not set',
+  stt_failed: 'Speech-to-text unavailable',
+  no_audio: 'No audio captured',
+  mic_error: 'Microphone could not be opened',
+  webspeech_empty: 'Browser transcriber heard nothing',
+  webspeech_failed: 'Browser transcriber could not listen',
+  using_webspeech: 'Using the browser transcriber',
+  no_voice: 'No speech recognition in this browser',
+  quota: 'Gemini quota reached',
+};
+
 const HINTS = {
   idle:      'Ready. Tap the green button, or press the handlebar button, to ask.',
   listening: 'Recording your question. It stops on its own when you stop talking.',
@@ -261,7 +284,7 @@ export default function RidingMode({
       {degraded ? (
         <div className="rounded-xl border border-amber-700 bg-amber-950/50 px-3 py-2">
           <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
-            API key not set
+            {DEGRADED_TITLE[degraded.reason] || 'Running in fallback mode'}
           </p>
           <p className="mt-0.5 text-sm leading-snug text-amber-100">{degraded.detail}</p>
         </div>

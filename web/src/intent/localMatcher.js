@@ -10,7 +10,7 @@
  * returns NO confidence score, so the matcher's own score is the signal we
  * threshold on. See docs/api-notes.md.
  */
-import { PHRASES, CANCEL_WORDS, CANCEL_PHRASES, CONFIRM_WORDS } from './phrases.js';
+import { PHRASES, CANCEL_WORDS, CANCEL_PHRASES, CONFIRM_WORDS, DONT_KNOW } from './phrases.js';
 
 /** Below this, treat the result as "not understood" and escalate (FR-18). */
 export const CONFIDENCE_THRESHOLD = 0.55;
@@ -111,8 +111,33 @@ function groupHit(group, toks, toksPhon) {
  *   null when nothing scored above the floor - the caller then escalates to
  *   Gemini (FR-10) or counts a failure (FR-18).
  */
+/**
+ * Greetings and politeness, which carry no intent and actively cause harm.
+ *
+ * Reported from use: "Hello, kis taraf jaana hai?" was answered with the TIME.
+ * The cause is that "hello" folds to the same phonetic key as "helu" - Kannada
+ * for "tell/say" - and so scored a confident 0.78 keyword hit on
+ * repeat_last_utterance. Whenever the rest of the sentence matched nothing,
+ * that spurious hit won, and a polite rider got a random tool.
+ *
+ * Riders are polite. Stripping these first costs nothing - none of them can
+ * ever be the point of a question - and removes a whole class of collisions
+ * between short greetings and short command words in four languages.
+ */
+// NOTE: a regex LITERAL, not new RegExp('...'). In a string literal "\b" is
+// the backspace character, not a word boundary - which silently matched
+// nothing at all and left the bug in place.
+const FILLER = /\b(hello|hallo|hullo|halo|hi|hey|yo|namaste|namaskar|namaskara|namaskaram|vanakkam|vanakam|salaam|please|thanks|thank you|bhai|boss|sir|madam)\b/gi;
+
+export function stripFiller(text) {
+  return String(text).replace(FILLER, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export function matchIntent(transcript) {
-  const text = normalise(transcript);
+  const raw = normalise(transcript);
+  // A bare greeting is not a command. Returning null escalates it, which is
+  // the honest outcome - better than guessing a tool from "hello".
+  const text = stripFiller(raw);
   if (!text) return null;
 
   const toks = tokens(text);
@@ -171,13 +196,43 @@ export function matchIntent(transcript) {
   }
 
   if (!best) return null;
+
+  // Clone before returning. `entry.args` is the object that lives in the
+  // phrase table, shared by every match of that phrase - handing it out by
+  // reference means one caller adding a field rewrites the table for the
+  // rest of the session.
+  best = { ...best, args: { ...(best.args || {}) } };
+
+  // Which side of the flyover was the rider actually asking about? The tool
+  // and the answer are the same either way, but the ECHO must name what they
+  // asked: "Kahan hai underpass?" answered with "Flyover: ..." sounds like
+  // the app heard a different question.
+  //
+  // Only when the utterance is unambiguous. "over or under" mentions both
+  // and is a genuine either-way question, so it keeps the default.
+  if (best.args.aspect === 'flyover' && UNDER_SIDE.test(text) && !OVER_SIDE.test(text)) {
+    best.args.asked = 'under';
+  }
+
   return best;
 }
+
+/**
+ * Words that name the under side of a flyover, and the over side.
+ * Bare "under" is included here deliberately - unlike in the keyword table,
+ * where it would over-fire - because reaching this point already means a
+ * flyover question matched.
+ */
+const UNDER_SIDE = /\b(underpass|under pass|subway|under|keela|keezha|keelaya|kelage|niche|neeche)\b/i;
+const OVER_SIDE = /\b(flyover|bridge|over|mela|mele|melaya|upar|paalam|palam)\b/i;
 
 /** FR-19: did the rider cancel? Checked before any tool matching. */
 export function isCancel(transcript) {
   const t = normalise(transcript);
   if (!t) return false;
+  // "I don't know" is neither a yes nor a no, whatever words it is built
+  // from. Checked first, because several of these contain a cancel word.
+  if (isDontKnow(t)) return false;
   // A multi-word dismissal must match the WHOLE utterance. "never mind" is a
   // cancellation; "never mind the flyover, where do I turn" is a question.
   if (CANCEL_PHRASES.map(normalise).includes(t)) return true;
@@ -188,10 +243,17 @@ export function isCancel(transcript) {
   return toks.length <= 2 && toks.some((w) => CANCEL_WORDS.map(normalise).includes(w));
 }
 
+/** Does this reply mean "I don't know"? Neither a yes nor a no. */
+export function isDontKnow(transcript) {
+  const t = normalise(transcript);
+  return Boolean(t) && DONT_KNOW.map(normalise).includes(t);
+}
+
 /** FR-26: an explicit yes. Only this (or a button press) carries out an action. */
 export function isConfirm(transcript) {
   const t = normalise(transcript);
   if (!t) return false;
+  if (isDontKnow(t)) return false;
   const toks = tokens(t);
   return toks.length <= 3 && CONFIRM_WORDS.map(normalise).some((w) => t === w || toks.includes(w));
 }

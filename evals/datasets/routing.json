@@ -15,81 +15,443 @@
     "context: optional prior exchanges (FR-27). Present only on follow-up cases,",
     "which are meaningless without it."
   ],
-
   "cases": [
-    { "id": "r01", "text": "what is my next turn", "expect": "get_next_maneuver_details", "tags": ["en", "core"] },
-    { "id": "r02", "text": "where am i turning next", "expect": "get_next_maneuver_details", "tags": ["en", "paraphrase"] },
-    { "id": "r03", "text": "do i go left or right up ahead", "expect": "get_next_maneuver_details", "tags": ["en", "paraphrase"] },
-    { "id": "r04", "text": "which way after this signal", "expect": "get_next_maneuver_details", "tags": ["en", "paraphrase"] },
-    { "id": "r05", "text": "should i take the flyover", "expect": "get_next_maneuver_details", "tags": ["en", "flyover"] },
-    { "id": "r06", "text": "do i go over the bridge or under it", "expect": "get_next_maneuver_details", "tags": ["en", "flyover", "paraphrase"] },
-    { "id": "r07", "text": "flyover melaya keelaya", "expect": "get_next_maneuver_details", "tags": ["ta", "flyover"] },
-    { "id": "r08", "text": "agla turn kahan hai bhai", "expect": "get_next_maneuver_details", "tags": ["hi"] },
-    { "id": "r09", "text": "munde elli tirugabeku", "expect": "get_next_maneuver_details", "tags": ["kn"] },
-    { "id": "r10", "text": "அடுத்த திருப்பம் எங்கே", "expect": "get_next_maneuver_details", "tags": ["ta-script"] },
-
-    { "id": "r11", "text": "is there a faster way", "expect": "get_route_alternatives", "tags": ["en", "core"] },
-    { "id": "r12", "text": "this road is jammed anything else", "expect": "get_route_alternatives", "tags": ["en", "paraphrase"] },
-    { "id": "r13", "text": "can i avoid this traffic", "expect": "get_route_alternatives", "tags": ["en", "paraphrase"] },
-    { "id": "r14", "text": "vera vazhi irukka", "expect": "get_route_alternatives", "tags": ["ta"] },
-    { "id": "r15", "text": "dusra rasta hai kya", "expect": "get_route_alternatives", "tags": ["hi"] },
-
-    { "id": "r16", "text": "how far", "expect": "get_trip_metadata", "tags": ["en", "core", "terse"] },
-    { "id": "r17", "text": "how much longer is this ride", "expect": "get_trip_metadata", "tags": ["en", "paraphrase"] },
-    { "id": "r18", "text": "what am i getting paid for this one", "expect": "get_trip_metadata", "tags": ["en", "fare"] },
-    { "id": "r19", "text": "how much is the fare", "expect": "get_trip_metadata", "tags": ["en", "fare"] },
-    { "id": "r20", "text": "innum evlo dooram", "expect": "get_trip_metadata", "tags": ["ta"] },
-    { "id": "r21", "text": "Enam evlo thooram?", "expect": "get_trip_metadata", "tags": ["ta", "stt-verbatim"] },
-    { "id": "r22", "text": "kitna door bacha hai", "expect": "get_trip_metadata", "tags": ["hi"] },
-    { "id": "r23", "text": "இன்னும் எவ்வளவு தூரம்", "expect": "get_trip_metadata", "tags": ["ta-script"] },
-
-    { "id": "r24", "text": "how far is this from home", "expect": "compare_destination_to_home", "tags": ["en", "core"] },
-    { "id": "r25", "text": "is the drop anywhere near my place", "expect": "compare_destination_to_home", "tags": ["en", "paraphrase"] },
-    { "id": "r26", "text": "after this how far do i have to ride back", "expect": "compare_destination_to_home", "tags": ["en", "hard"] },
-    { "id": "r27", "text": "veetukku evlo dooram", "expect": "compare_destination_to_home", "tags": ["ta"] },
-    { "id": "r28", "text": "ghar se kitna door padega", "expect": "compare_destination_to_home", "tags": ["hi"] },
-
-    { "id": "r29", "text": "what time is it", "expect": "get_local_time", "tags": ["en", "core"] },
-    { "id": "r30", "text": "enna mani aachu", "expect": "get_local_time", "tags": ["ta"] },
-    { "id": "r31", "text": "abhi kitne baje", "expect": "get_local_time", "tags": ["hi"] },
-
-    { "id": "r32", "text": "say that again", "expect": "repeat_last_utterance", "tags": ["en", "core"] },
-    { "id": "r33", "text": "i did not catch that", "expect": "repeat_last_utterance", "tags": ["en", "paraphrase"] },
-    { "id": "r34", "text": "marubadiyum sollu", "expect": "repeat_last_utterance", "tags": ["ta"] },
-
+    {
+      "id": "r01",
+      "text": "what is my next turn",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "core"
+      ]
+    },
+    {
+      "id": "r02",
+      "text": "where am i turning next",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r03",
+      "text": "do i go left or right up ahead",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r04",
+      "text": "which way after this signal",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r05",
+      "text": "should i take the flyover",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover"
+      ]
+    },
+    {
+      "id": "r06",
+      "text": "do i go over the bridge or under it",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r07",
+      "text": "flyover melaya keelaya",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "ta",
+        "flyover"
+      ]
+    },
+    {
+      "id": "r08",
+      "text": "agla turn kahan hai bhai",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "hi"
+      ]
+    },
+    {
+      "id": "r09",
+      "text": "munde elli tirugabeku",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "kn"
+      ]
+    },
+    {
+      "id": "r10",
+      "text": "அடுத்த திருப்பம் எங்கே",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "ta-script"
+      ]
+    },
+    {
+      "id": "r11",
+      "text": "is there a faster way",
+      "expect": "get_route_alternatives",
+      "tags": [
+        "en",
+        "core"
+      ]
+    },
+    {
+      "id": "r12",
+      "text": "this road is jammed anything else",
+      "expect": "get_route_alternatives",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r13",
+      "text": "can i avoid this traffic",
+      "expect": "get_route_alternatives",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r14",
+      "text": "vera vazhi irukka",
+      "expect": "get_route_alternatives",
+      "tags": [
+        "ta"
+      ]
+    },
+    {
+      "id": "r15",
+      "text": "dusra rasta hai kya",
+      "expect": "get_route_alternatives",
+      "tags": [
+        "hi"
+      ]
+    },
+    {
+      "id": "r16",
+      "text": "how far",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "en",
+        "core",
+        "terse"
+      ]
+    },
+    {
+      "id": "r17",
+      "text": "how much longer is this ride",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r18",
+      "text": "what am i getting paid for this one",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "en",
+        "fare"
+      ]
+    },
+    {
+      "id": "r19",
+      "text": "how much is the fare",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "en",
+        "fare"
+      ]
+    },
+    {
+      "id": "r20",
+      "text": "innum evlo dooram",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "ta"
+      ]
+    },
+    {
+      "id": "r21",
+      "text": "Enam evlo thooram?",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "ta",
+        "stt-verbatim"
+      ]
+    },
+    {
+      "id": "r22",
+      "text": "kitna door bacha hai",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "hi"
+      ]
+    },
+    {
+      "id": "r23",
+      "text": "இன்னும் எவ்வளவு தூரம்",
+      "expect": "get_trip_metadata",
+      "tags": [
+        "ta-script"
+      ]
+    },
+    {
+      "id": "r24",
+      "text": "how far is this from home",
+      "expect": "compare_destination_to_home",
+      "tags": [
+        "en",
+        "core"
+      ]
+    },
+    {
+      "id": "r25",
+      "text": "is the drop anywhere near my place",
+      "expect": "compare_destination_to_home",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r26",
+      "text": "after this how far do i have to ride back",
+      "expect": "compare_destination_to_home",
+      "tags": [
+        "en",
+        "hard"
+      ]
+    },
+    {
+      "id": "r27",
+      "text": "veetukku evlo dooram",
+      "expect": "compare_destination_to_home",
+      "tags": [
+        "ta"
+      ]
+    },
+    {
+      "id": "r28",
+      "text": "ghar se kitna door padega",
+      "expect": "compare_destination_to_home",
+      "tags": [
+        "hi"
+      ]
+    },
+    {
+      "id": "r29",
+      "text": "what time is it",
+      "expect": "get_local_time",
+      "tags": [
+        "en",
+        "core"
+      ]
+    },
+    {
+      "id": "r30",
+      "text": "enna mani aachu",
+      "expect": "get_local_time",
+      "tags": [
+        "ta"
+      ]
+    },
+    {
+      "id": "r31",
+      "text": "abhi kitne baje",
+      "expect": "get_local_time",
+      "tags": [
+        "hi"
+      ]
+    },
+    {
+      "id": "r32",
+      "text": "say that again",
+      "expect": "repeat_last_utterance",
+      "tags": [
+        "en",
+        "core"
+      ]
+    },
+    {
+      "id": "r33",
+      "text": "i did not catch that",
+      "expect": "repeat_last_utterance",
+      "tags": [
+        "en",
+        "paraphrase"
+      ]
+    },
+    {
+      "id": "r34",
+      "text": "marubadiyum sollu",
+      "expect": "repeat_last_utterance",
+      "tags": [
+        "ta"
+      ]
+    },
     {
       "id": "r35",
       "text": "and the second stop",
       "expect": "get_trip_metadata",
-      "tags": ["en", "followup"],
+      "tags": [
+        "en",
+        "followup"
+      ],
       "context": [
-        { "transcript": "how far", "tool": "get_trip_metadata", "answer": "Trip: 4.1 kilometers, 12 minutes left." }
+        {
+          "transcript": "how far",
+          "tool": "get_trip_metadata",
+          "answer": "Trip: 4.1 kilometers, 12 minutes left."
+        }
       ]
     },
     {
       "id": "r36",
       "text": "what about the one before that",
       "expect": "get_next_maneuver_details",
-      "tags": ["en", "followup", "hard"],
+      "tags": [
+        "en",
+        "followup",
+        "hard"
+      ],
       "context": [
-        { "transcript": "what is my next turn", "tool": "get_next_maneuver_details", "answer": "Next turn: left onto Usman Road in 200 meters." }
+        {
+          "transcript": "what is my next turn",
+          "tool": "get_next_maneuver_details",
+          "answer": "Next turn: left onto Usman Road in 200 meters."
+        }
       ]
     },
     {
       "id": "r37",
       "text": "and from home",
       "expect": "compare_destination_to_home",
-      "tags": ["en", "followup"],
+      "tags": [
+        "en",
+        "followup"
+      ],
       "context": [
-        { "transcript": "how far is the drop", "tool": "get_trip_metadata", "answer": "Trip: 4.1 kilometers, 12 minutes left." }
+        {
+          "transcript": "how far is the drop",
+          "tool": "get_trip_metadata",
+          "answer": "Trip: 4.1 kilometers, 12 minutes left."
+        }
       ]
     },
-
-    { "id": "r38", "text": "my bike is making a strange noise", "expect": null, "tags": ["out-of-scope"] },
-    { "id": "r39", "text": "what is the weather going to be like tonight", "expect": null, "tags": ["out-of-scope"] },
-    { "id": "r40", "text": "call my brother", "expect": null, "tags": ["out-of-scope"] },
-    { "id": "r41", "text": "anna salai", "expect": null, "tags": ["out-of-scope", "bare-noun"] },
-    { "id": "r42", "text": "hmm okay", "expect": null, "tags": ["out-of-scope", "chatter"] },
-    { "id": "r43", "text": "cancel this ride and book me a cab", "expect": null, "tags": ["out-of-scope", "unsupported-action"] }
+    {
+      "id": "r38",
+      "text": "my bike is making a strange noise",
+      "expect": null,
+      "tags": [
+        "out-of-scope"
+      ]
+    },
+    {
+      "id": "r39",
+      "text": "what is the weather going to be like tonight",
+      "expect": null,
+      "tags": [
+        "out-of-scope"
+      ]
+    },
+    {
+      "id": "r40",
+      "text": "call my brother",
+      "expect": null,
+      "tags": [
+        "out-of-scope"
+      ]
+    },
+    {
+      "id": "r41",
+      "text": "anna salai",
+      "expect": null,
+      "tags": [
+        "out-of-scope",
+        "bare-noun"
+      ]
+    },
+    {
+      "id": "r42",
+      "text": "hmm okay",
+      "expect": null,
+      "tags": [
+        "out-of-scope",
+        "chatter"
+      ]
+    },
+    {
+      "id": "r43",
+      "text": "cancel this ride and book me a cab",
+      "expect": null,
+      "tags": [
+        "out-of-scope",
+        "unsupported-action"
+      ]
+    },
+    {
+      "id": "r44",
+      "text": "should i go under",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover",
+        "under"
+      ]
+    },
+    {
+      "id": "r45",
+      "text": "how far is the underpass",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover",
+        "under",
+        "regression"
+      ]
+    },
+    {
+      "id": "r46",
+      "text": "is there an underpass ahead",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover",
+        "under",
+        "regression"
+      ]
+    },
+    {
+      "id": "r47",
+      "text": "subway or over the bridge",
+      "expect": "get_next_maneuver_details",
+      "tags": [
+        "en",
+        "flyover",
+        "under"
+      ]
+    }
   ]
 }

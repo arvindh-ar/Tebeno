@@ -95,11 +95,68 @@ server/           Express. Holds the ONLY copy of the API key (NFR-11).
   src/data/       the fixed Chennai scenario and scripted flyovers
 web/              React + Vite + Tailwind
   src/intent/     the local matcher — answers most queries with NO network
-  src/state/      machine.js is where all the FR-17..FR-21 failure handling lives
-  src/voice/      recorder, Web Speech fallback, TTS, chimes
+  src/state/      machine.js — conversation policy only: FR-17..FR-21 failure
+                  handling, readback, confirmation. It does not know which
+                  speech-to-text engine is in use.
+  src/voice/      two pipelines, one owner each:
+                  listener.js — IN. Trigger to transcript. Hides the
+                    difference between Gemini (record a clip, upload it) and
+                    Web Speech (live recognition), and owns engine health.
+                    Drivers: recorder.js, webSpeech.js.
+                  speaker.js  — OUT. Everything the rider hears, with
+                    priority (alert > answer > prompt > guidance) and the
+                    NFR-07 word cap enforced at the boundary.
+                    Drivers: tts.js, chime.js.
   src/sim/        route playback + speed hysteresis
   src/telemetry/  interaction log + CSV export
 ```
+
+## The two voice pipelines
+
+Voice is the whole product, so it is built as two subsystems with one owner
+each rather than as code scattered through the state machine.
+
+**IN — `web/src/voice/listener.js`.** One `listen()` call, one shape of
+answer, whichever engine is underneath. The guarantees it makes are the ones
+the rest of the app is allowed to assume:
+
+- the chime means **the microphone is live now** — not "about to be", and not
+  "a permission dialog is open";
+- the microphone never opens while the app is still speaking (it waits for
+  `speaker.quietUntil()`, rather than polling a browser flag Chrome leaves
+  stuck);
+- **nothing heard is silence** (FR-17), on either engine, and silence costs no
+  strike. Only audio that produced no usable transcript is a misunderstanding;
+- a window the recogniser closed in under 1.5 s was never really open, so it is
+  reopened once — and only once;
+- engine health lives here: Gemini is demoted after a failure, a transient
+  failure expires after 60 s, a missing key latches for good, and an engine
+  that produces nothing hands the next turn back.
+
+**OUT — `web/src/voice/speaker.js`.** Everything the rider hears, ranked:
+
+```
+ALERT (100)  >  ANSWER (50)  >  PROMPT (40)  >  GUIDANCE (20)
+```
+
+Lower-ranked speech is refused while higher-ranked speech plays; equal or
+higher pre-empts. A refusal is reported, so proactive guidance that could not
+be spoken stays due instead of being silently lost. The NFR-07 15-word cap is
+enforced here, at the last gate before audio, because that is the only place
+it cannot be bypassed.
+
+The state machine above them holds conversation policy only — what to ask,
+what to confirm, when to stop asking — and no longer knows which speech-to-text
+engine is in use. One consequence worth stating: **a single question gets two
+prompts, total**, across every ladder that might want one (failure, readback,
+transcriber retry). Those three used to count separately, which is how one
+misunderstood question could cost four prompts and three open microphones.
+
+Speech is identical in City and Highway Mode. There is no mode gate in either
+pipeline.
+
+Run them: `npm run test:unit` (offline) and `npm run test:live` (needs the
+server up).
 
 ## How a question is answered
 
@@ -277,11 +334,55 @@ are. None of them block the demo.
    non-turn ones is a fixture. There is still no hazard detection of any kind
    (see 6).
 
-10. **The yes/no classifier costs a round trip when the word list misses.**
+10. **Refusing an out-of-scope question is probabilistic, not reliable.** The
+    routing eval asks the model to call NO tool for things the app cannot
+    answer. Run three times, the same inputs give different verdicts:
+
+    ```
+    "my bike is making a strange noise"    fired, fired, none
+    "cancel this ride and book me a cab"   fired, fired, none
+    ```
+
+    So roughly one time in three it declines, and the rest of the time it
+    answers with a turn instruction. Prompt wording was tried and did not
+    measurably help — the behaviour is a property of the model tier, not of
+    the instructions. What *did* work was removing the decision from the model
+    where that is possible: a transcript consisting only of route place names
+    ("anna salai") is now refused deterministically in `/intent`, before any
+    model call, and that case went from two failures in three to zero.
+
+    The failure direction is the mild one — an unasked-for turn instruction is
+    the same thing FR-20 already falls back to — but `routing: no false fires`
+    is a red gate and should stay red until it is genuinely fixed.
+
+11. **The model path does not meet NFR-01 on its own.** Measured here:
+    p50 3138ms, p95 4075ms, worst 10794ms for a `/intent` round trip. NFR-01
+    asks for ≤2500ms median. Only the 32% of questions the local matcher
+    cannot resolve pay this; the other 68% answer offline in microseconds. The
+    `confirm` classifier is the same story, with a worse tail — 20.5 seconds at
+    worst, against a 4500ms client deadline, so 3 of 69 calls would have
+    reached the rider as "unclear" despite being classified correctly.
+
+12. **The yes/no classifier costs a round trip when the word list misses.**
    Measured 2.5–3.6s. Common replies never reach the network, but an unusual
    one is correct and slow. Growing `CONFIRM_WORDS` in
    [web/src/intent/phrases.js](./web/src/intent/phrases.js) from real rider
    replies is the cheap way to shrink that tail.
+
+13. **FR-12 depends on a voice the phone may not have.** A question asked
+    entirely in Tamil is now answered in Tamil, and the voice is checked first
+    with `canSpeakLang` — but if the phone has no Tamil or Kannada voice the
+    answer falls back to en-IN, which is the SRS's own fallback and still a
+    worse answer than the rider asked for. Code-mixed input stays English on
+    purpose: a Tamil voice mispronounces the English place names, which are
+    the part the rider most needs to recognise.
+
+14. **FR-08's offline mode is not built.** The requirement names Web Speech as
+    the fallback when the backend is unreachable *and* "Vosk command mode when
+    offline". Web Speech is implemented and exercised; Vosk is not, so with no
+    network at all there is no speech-to-text, only the Highway Mode buttons
+    and the demo chips. Those do work offline, because they call tools
+    directly and the Chennai route is cached (NFR-09).
 
 ## Overpass: use the right mirror
 

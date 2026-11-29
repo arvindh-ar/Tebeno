@@ -111,56 +111,27 @@ export function speak(text, opts = {}) {
 }
 
 /**
- * Speak several parts back to back, each in its own language.
+ * (removed) speakSequence()
  *
- * Needed because speak() cancels whatever is playing before it starts - that
- * is deliberate (NFR-02: an alert must pre-empt, not queue), but it makes
- * speak() unusable for a code-mixed sentence, where each call would cut off
- * the one before it. This cancels ONCE, then queues the parts.
+ * This spoke a code-mixed sentence as several utterances, one per script, so
+ * each run could use a voice that could pronounce it. It was written for the
+ * readback, and the readback no longer wants it: switching voices mid-sentence
+ * sounds like two speakers arguing about what the rider said, and the rule
+ * now is one utterance in one voice, falling back to a question the primary
+ * voice CAN say when it cannot read the script.
  *
- * @param {Array<{text:string, lang:string}>} parts
- * @returns {Promise<void>} resolves when the last part ends
+ * Kept as a note rather than deleted silently, because "read each script in
+ * its own voice" is an obvious idea that someone will have again.
  */
-export function speakSequence(parts, opts = {}) {
-  const list = (parts || []).filter((p) => p && String(p.text).trim());
-  if (!synth || !list.length) return Promise.resolve();
-
-  synth.cancel(); // once, for the whole sequence
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => { if (!settled) { settled = true; resolve(); } };
-
-    let totalWords = 0;
-    list.forEach((part, i) => {
-      const u = new SpeechSynthesisUtterance(String(part.text));
-      const lang = part.lang || 'en-IN';
-      const v = pickVoice(lang);
-      if (v) u.voice = v;
-      u.lang = v?.lang || lang;
-      u.rate = opts.rate ?? 1.05;
-      u.pitch = opts.pitch ?? 1;
-      u.volume = opts.volume ?? 1;
-      totalWords += String(part.text).split(/\s+/).length;
-
-      if (i === list.length - 1) {
-        u.onend = () => { opts.onEnd?.(); done(); };
-        u.onerror = () => { opts.onEnd?.(); done(); };
-      }
-      synth.speak(u);
-    });
-
-    // Same guard as speak(): Chrome drops onend for short utterances, and a
-    // sequence must never hang the state machine.
-    const ms = Math.max(1500, totalWords * 420);
-    setTimeout(done, ms + 1200);
-  });
-}
 
 /** Stop immediately - FR-19 ("No"/Cancel) and FR-22 (alerts). */
 export function stopSpeaking() {
   try { synth?.cancel(); } catch { /* no-op */ }
 }
 
-export const isSpeaking = () => Boolean(synth?.speaking);
+// NOTE: there is deliberately no isSpeaking() here. The browser's flag is
+// not trustworthy - Chrome leaves it stuck true after cancel() and sometimes
+// never sets it at all for short utterances - and anything that asks this
+// question is about to decide whether to open a microphone. voice/speaker.js
+// answers it from what it actually started, which is the only honest source.
 export const ttsSupported = () => Boolean(synth);
