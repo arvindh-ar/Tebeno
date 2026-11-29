@@ -33,11 +33,16 @@ async function currentRoute(ctx) {
 
 /** The maneuver the rider is approaching, based on how far along they are. */
 function nextStep(r, progressM = 0) {
+  // OSRM's step.distance is the leg FROM this maneuver to the next, so the
+  // maneuver itself is at the running total before that distance is added.
+  // Adding first reported every turn one whole leg further away than it was -
+  // on the Chennai route, by 62m to over 1000m.
   let acc = 0;
   for (const s of r.steps) {
+    const at = acc;
     acc += s.distanceM;
-    if (acc > progressM && s.type !== 'depart') {
-      return { step: s, distanceToIt: Math.max(0, acc - progressM) };
+    if (at > progressM && s.type !== 'depart') {
+      return { step: s, distanceToIt: Math.max(0, at - progressM) };
     }
   }
   const last = r.steps[r.steps.length - 1];
@@ -65,6 +70,12 @@ const handlers = {
     if (args?.aspect === 'flyover') {
       const at = step.location || ctx.position || WAYPOINTS.tnagar;
       const f = await flyoverNear(at.lat, at.lon);
+      // "in 570 meters" after a negative reads as "there is none AT a point
+      // 570m ahead", which invites the question "so is there one after that?".
+      // The fact being reported is simpler: the next turn is that far away,
+      // and it is at road level.
+      const near = speakDistance(distanceToIt);
+      const where = near === 'now' ? 'now' : `${near} ahead`;
       let answer;
       if (!f.known) {
         // Overpass coverage varies and the public servers are often 502 or
@@ -72,13 +83,15 @@ const handlers = {
         // rather than leaving the rider with silence (FR-15).
         answer = scriptedFlyover(at) || 'Stay on the service road, do not take the flyover';
       } else if (f.isFlyover) {
-        answer = `Take the flyover, ${speakDistance(distanceToIt)} ahead`;
+        answer = `Take the flyover, ${where}`;
       } else if (f.isUnderpass) {
-        answer = `Go under, ${speakDistance(distanceToIt)} ahead`;
+        answer = `Go under, ${where}`;
       } else {
-        answer = `Stay at road level, no flyover in ${speakDistance(distanceToIt)}`;
+        answer = `Next turn is at road level, ${where}`;
       }
-      return { tool: 'flyover_check', spokenText: reply('flyover_check', answer) };
+      // The rider asked about the underpass; echo the underpass back.
+      const echoAs = args?.asked === 'under' ? 'underpass_check' : 'flyover_check';
+      return { tool: 'flyover_check', spokenText: reply(echoAs, answer) };
     }
 
     // "in now" and "Arrive at destination in 0 meters" are both nonsense.

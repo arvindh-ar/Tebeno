@@ -17,6 +17,10 @@ export const FIELDS = [
   'transcript', 'confidence',
   'matchedTool', 'matchMethod', 'correctIntent',
   'failureType', 'consecutiveFailures',
+  // True when the previous failure was old enough to have decayed, so this
+  // one counted as a first strike. Without it, a log showing two failures and
+  // no two-strike fallback looks like a bug rather than the decay working.
+  'failureCountDecayed',
   'spokenText', 'replyLang',
   'latencyTriggerToListenMs', 'latencySpeechEndToAnswerMs', 'latencyTotalMs',
   'interruptedBy', 'riderFollowUp',

@@ -475,7 +475,8 @@ export default function App() {
     if (micBlocked) return undefined; // re-arming into a denied mic loops forever
     const t = setTimeout(() => {
       // Re-check: the rider may have started a turn during the pause.
-      if (machine.state === STATES.IDLE) machine.start({ trigger: 'always_on' });
+      if (machine.state !== STATES.IDLE) return;
+      machine.start({ trigger: 'always_on' });
     }, REARM_DELAY_MS);
     return () => clearTimeout(t);
   }, [listenMode, state, micBlocked, machine]);
@@ -561,10 +562,15 @@ export default function App() {
   // cached index would not be after a seek.
   const nextStep = useMemo(() => {
     if (!route?.steps?.length) return null;
+    // Each step's distance is the leg AFTER its maneuver, so the maneuver is
+    // at the running total before adding it. See maneuverPoints() in
+    // sim/guidance.js - the same off-by-one-leg put the marker ahead of the
+    // junction it was meant to mark.
     let acc = 0;
     for (const st of route.steps) {
+      const at = acc;
       acc += st.distanceM || 0;
-      if (acc > tick.progressM) return st;
+      if (at > tick.progressM && st.type !== 'depart') return st;
     }
     return route.steps[route.steps.length - 1];
   }, [route, tick.progressM]);

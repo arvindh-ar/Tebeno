@@ -18,6 +18,9 @@ export const ECHOES = {
   get_local_time: 'Time:',
   repeat_last_utterance: 'Repeating:',
   flyover_check: 'Flyover:',
+  // Same tool, same answer - but a rider who asked about an underpass should
+  // hear their own question echoed back, not a different one.
+  underpass_check: 'Underpass:',
 };
 
 const words = (s) => String(s).trim().split(/\s+/).filter(Boolean);

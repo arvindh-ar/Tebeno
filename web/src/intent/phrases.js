@@ -29,6 +29,39 @@ export const PHRASES = [
     ],
     keywords: [['next', 'agla', 'munde'], ['turn', 'mod', 'thirupu', 'tirugodu']],
   },
+  // ---- "which way do I go" -----------------------------------------------
+  // Same tool as the next turn, but none of the phrasings above cover it.
+  // Reported from use: "kis taraf jaana hai?" matched nothing locally, so a
+  // spurious keyword hit elsewhere decided the answer.
+  {
+    tool: 'get_next_maneuver_details',
+    args: { aspect: 'turn' },
+    patterns: [
+      'which way', 'which way now', 'which way do i go', 'where do i go',
+      'where to now', 'which side',
+      'kis taraf', 'kis taraf jaana hai', 'kis taraf jana hai', 'kidhar jaana hai',
+      'kidhar jana hai', 'kahan jaana hai', 'kidhar mudun', 'kidhar jau',
+      'kaunsa rasta', 'konsa rasta',
+      'enga pogaradhu', 'entha pakkam', 'yaava kade', 'yaava kadege',
+      // Tamil "where". Reported from use: asking "where" in Tamil was not
+      // recognised, so it escalated, the model declined, and the rider was
+      // told to say it again - twice in a row for the same question.
+      'enge', 'enga', 'enge pogonum', 'enga pogonum', 'enge poganum',
+      'enge thirumbanum', 'enga thirumbanum', 'enge thirupanum',
+      'எங்கே', 'எங்க', 'எங்கே போகணும்', 'எங்க போகணும்', 'எங்கே போகனும்',
+      'எங்கே திரும்பணும்', 'எங்க திரும்பணும்', 'எங்கே திருப்பணும்',
+      'எந்த பக்கம்', 'எந்த பக்கம் போகணும்', 'எந்த வழி',
+      // Kannada "where"
+      'elli', 'elli hogabeku', 'elli tirugabeku',
+      'ಎಲ್ಲಿ', 'ಎಲ್ಲಿ ಹೋಗಬೇಕು', 'ಯಾವ ಕಡೆ',
+      'किस तरफ', 'किधर जाना है', 'किधर मुडूँ', 'कहाँ जाना है',
+    ],
+    // Both groups must hit, which keeps this off "dusra rasta hai kya"
+    // (alternatives) while still catching the direction questions.
+    keywords: [['kidhar', 'taraf', 'kaunsa', 'konsa', 'which', 'pakkam', 'kade', 'enge', 'enga', 'elli'],
+      ['jaana', 'jana', 'jau', 'mudun', 'rasta', 'raasta', 'way', 'side',
+        'pogaradhu', 'pogonum', 'poganum', 'thirumbanum', 'hogabeku', 'tirugabeku']],
+  },
   // ---- flyover (same tool, different aspect) ------------------------------
   {
     tool: 'get_next_maneuver_details',
@@ -39,9 +72,28 @@ export const PHRASES = [
       'flyover mela keela', 'flyover melaya keelaya', 'mela keela',
       'flyover pe jau ya niche', 'upar ya niche', 'service road or flyover',
       'flyover mele kelage',
+      // The UNDER side of the same question. Every pattern above names the
+      // structure ("flyover", "bridge") or asks over-first ("over or under"),
+      // so a rider who asks from underneath - "should i go under", "how far
+      // is the underpass" - missed entirely, or worse, matched the generic
+      // "how far" and was told the distance to the DROP.
+      //
+      // These have to be patterns rather than keywords. A containment match
+      // scores 0.80 + 0.15 x cover, so any question containing "how far"
+      // already scores 0.84 for get_trip_metadata, and a keyword hit caps at
+      // 0.78 and can never outrank it. "how far is the flyover" only won by
+      // 0.85 to 0.84 because "flyover" is a pattern too.
+      'underpass', 'under pass', 'subway', 'under or over', 'should i go under',
+      'do i go under', 'go under or over', 'under the bridge', 'under the flyover',
       'பாலம் மேலா கீழா', 'மேலா கீழா', 'फ्लाईओवर ऊपर या नीचे', 'ऊपर या नीचे',
     ],
-    keywords: [['flyover', 'bridge', 'mela', 'mele', 'upar'], []],
+    // Bare "under" is deliberately NOT here. It is an ordinary English
+    // preposition, and with a single keyword group one hit is enough to fire,
+    // so "will it take under ten minutes" would have been answered with
+    // flyover advice. The distinctive nouns are safe; the preposition is not,
+    // and it is covered by the explicit phrases above instead.
+    keywords: [['flyover', 'bridge', 'mela', 'mele', 'upar',
+      'underpass', 'subway', 'keela', 'keezha', 'kelage', 'niche', 'neeche'], []],
   },
   // ---- alternatives ------------------------------------------------------
   {
@@ -105,6 +157,16 @@ export const PHRASES = [
     args: {},
     patterns: [
       'how far is this from home', 'distance from home', 'how far from my house',
+      // Found by the routing eval: "after this how far do i have to ride back"
+      // was answered with the TRIP distance, because "how far" is a pattern of
+      // its own and matched confidently. A rider asking how far they have to
+      // ride BACK is asking about home, whether or not they say the word.
+      'how far do i have to ride back', 'how far to ride back', 'how far back',
+      'how far is the ride back', 'ride back home', 'how far back home',
+      // "how far" is a pattern of its own and was winning these outright.
+      'how far is house', 'how far is my house', 'how far is home',
+      'how far is my home', 'how far to house', 'how far to home',
+      'where is home', 'where is my house', 'where is house',
       'is the drop near my house', 'near home', 'drop to home distance',
       'ghar se kitna door', 'ghar kitna door', 'veetukku evlo dooram',
       'veetla irundhu evlo dooram', 'manege estu doora', 'home se kitna door',
@@ -173,8 +235,27 @@ export const CANCEL_PHRASES = [
   'ಬಿಟ್ಟು ಬಿಡು', 'ಏನೂ ಇಲ್ಲ', 'ಬೇಡ ಬಿಡು',               // kn
 ];
 
+/**
+ * "I don't know" is not a refusal.
+ *
+ * Found by the confirm eval: "pata nahi" was read as NO, because it is two
+ * tokens and one of them is "nahi". A rider who does not know the answer has
+ * not refused anything - treating it as a no throws away the question they
+ * were being asked about. These fall through to the model instead, which
+ * answers "unclear", and the app re-prompts.
+ */
+export const DONT_KNOW = [
+  'pata nahi', 'pata nahin', 'patha nahi', 'nahi pata', 'malum nahi',
+  'theriyala', 'theriyadhu', 'theriyathu', 'gottilla', 'gothilla',
+  'dont know', 'do not know', 'i dont know', 'no idea', 'not sure',
+  'पता नहीं', 'तेरियला', 'ತೆರಿಯಲ', 'ಗೊತ್ತಿಲ್ಲ', 'தெரியல', 'தெரியாது',
+];
+
 export const CANCEL_WORDS = [
-  'no', 'nope', 'cancel', 'stop', 'wait', 'illa', 'illai', 'nahi', 'nahin',
+  // "wait" was here and should not have been. It means "hold on", not "no" -
+  // the confirm eval expects `unclear`, and reading it as a refusal discards
+  // the pending question instead of pausing for the rider.
+  'no', 'nope', 'cancel', 'stop', 'illa', 'illai', 'nahi', 'nahin',
   'ruko', 'venaam', 'vendaam', 'beda', 'alla',
   'nothing', 'chodo', 'vittudu', 'vidu', 'bidu', 'bere',
   // NATIVE SCRIPT single words, same reason as CANCEL_PHRASES below.
