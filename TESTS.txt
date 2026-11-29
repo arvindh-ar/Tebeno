@@ -176,6 +176,29 @@
    - a missing voice does not produce a half sentence
 
  ---------------------------------------------------------------------------
+ 1.35 node web/scripts/testGuidance.mjs                   expect 33/33
+ ---------------------------------------------------------------------------
+ Proactive guidance: the app speaking BEFORE it is asked. No server and no
+ key needed - the module is pure, and the bench drives it with a simulated
+ ride rather than single calls, because every rule that matters is about a
+ SEQUENCE. Covers:
+   - turns announced twice (far enough out to change lane, then at the
+     junction), with the distances derived from current speed rather than
+     fixed: 200m is 36 seconds at 20 km/h and 12 seconds at 60
+   - nothing announced twice, nothing announced for a turn already passed
+   - a rider who is stopped is told nothing
+   - an announcement the machine REFUSED (rider mid-question) stays due
+     instead of being silently dropped
+   - a road that merely CHANGES NAME is never announced - on the real
+     Chennai route four of these accounted for a third of all chatter
+   - two maneuvers describing one junction get a single final call
+   - the turn after next is never announced early
+   - every line is under 15 words
+
+ Replaying the bench against the live 24-step Chennai route is what found
+ the two worst bugs: 63 announcements in 13 minutes, and the final turn
+ call being starved by the gap behind a lower-priority arrival call.
+
  1.4  npm run latency                                      ~2.5-3.2s medians
  ---------------------------------------------------------------------------
  Where Gemini latency actually goes. RUN THIS ON THE DEMO NETWORK IN INDIA
@@ -584,17 +607,96 @@
  3.10  Highway Safety Mode
  ---------------------------------------------------------------------------
    DO                           EXPECT
-   slide speed to 75            badge flips to Highway Safety, the voice
-                                button disappears, three big buttons appear
+   slide speed to 75            badge flips to Highway Safety; the two
+                                instant buttons appear FIRST, with a smaller
+                                speak button and Repeat Last below them
    tap "Next Turn?"             answers in well under a second - no mic,
                                 no model call
    tap "Flyover / Under?"       answers immediately
-   try to TALK to it            nothing happens; speech is off above 70
+   tap the speak button         it LISTENS. Speech is no longer disabled
+                                above 70 - see README, "Four places this
+                                departs from the SRS", item 4
+   press the handlebar key      same: it listens, at any speed
    slide to 65                  STAYS in Highway Mode (hysteresis)
    slide to 55                  drops back to City Mode
    wobble 55/75/62/68/58        must NOT flicker
 
  Flickering buttons at speed are a hazard in themselves.
+
+ WHAT CHANGED AND WHY: voice used to be removed entirely above 70 km/h. A
+ rider at speed who wanted anything the buttons do not cover was left with
+ only the phone itself, which is the hazard this product exists to remove.
+ A swallowed button press is also indistinguishable from a flat battery.
+ The instant buttons are still first and still skip both STT and the model,
+ so the fast, cannot-mishear path is still the prominent one.
+
+ ---------------------------------------------------------------------------
+ 3.17  Hands-free listening (demo panel -> mic -> hands-free)
+ ---------------------------------------------------------------------------
+   DO                           EXPECT
+   set mic to "hands-free"      the big button relabels to "Hands-free",
+                                and listening starts on its own
+   say nothing for 5s           it stops, then re-arms. NO request is made:
+                                a pass with no voice in it is discarded on
+                                the phone (check the Network tab - no /stt)
+   ask "how far"                answered normally
+   after the answer             it re-arms by itself, ~0.7s later
+   switch back to push-to-talk  the microphone closes IMMEDIATELY, not when
+                                the current window happens to time out
+   deny mic permission          it does NOT loop: re-arming stops
+
+ The 0.7s pause exists so the tail of the spoken answer is not recorded
+ back as the next question.
+
+ ---------------------------------------------------------------------------
+ 3.18  Handlebar button gestures
+ ---------------------------------------------------------------------------
+ The BLE hardware is NOT implemented. This tests the gesture layer using the
+ keystrokes a paired remote sends - press Enter or Space.
+
+   DO                           EXPECT
+   press once, app idle         starts listening IMMEDIATELY - no 320ms
+                                wait, because there is no gesture to
+                                disambiguate when nothing is pending
+   press once while listening   stops (FR-19)
+   ask a question with the
+   readback mode on "always"    it reads the question back and waits
+   press ONCE                   yes - the question is answered
+   repeat, then press TWICE
+   quickly                      no - the question is rejected
+   press three times fast       treated as a no
+
+ The 320ms double-tap wait is paid ONLY while a confirmation is pending.
+ Applying it to every press would put that delay on every question ever
+ asked, to disambiguate a gesture that means nothing at that moment.
+
+ ---------------------------------------------------------------------------
+ 3.19  Spoken guidance while riding (demo panel -> speak turns unasked)
+ ---------------------------------------------------------------------------
+ SCENARIO  City Mode, map shown, speed 40, guidance ticked.
+
+   DO                           EXPECT
+   let it ride for a minute     turns are announced before you reach them:
+                                once far enough out to change lane, then
+                                again at the junction
+   watch the map                the blue next-turn marker matches what was
+                                just said
+   raise speed to 70            the FIRST call now comes further out - the
+                                bands are seconds, converted to distance
+                                against current speed, not fixed metres
+   drop speed to 0              it goes quiet. A stopped rider is not
+                                narrated at
+   ask a question WHILE a
+   turn call is due             your answer wins. The turn call is NOT
+                                dropped - it is spoken once you are done
+   ride past the last turn      "Drop ahead, 150 meters."
+   listen for ~10 minutes       you should NOT hear a road merely changing
+                                name ("Continue onto South Usman Road")
+
+ Expect roughly 2-3 calls per actual turn. On the 9.5km Chennai route that
+ is around 44 announcements over 13 minutes at 45 km/h - it is a dense
+ route with 16 real maneuvers. If you hear markedly more than that,
+ something has regressed; run web/scripts/testGuidance.mjs.
 
  ---------------------------------------------------------------------------
  3.11  Safety alerts interrupt
@@ -785,25 +887,20 @@
  Pass/fail for the hackathon submission, so test it exactly:
 
    # Hide EVERY .env, not just one. config.js reads server/.env AND the repo
-   # root .env, so moving only one of them leaves the key loaded and this
-   # whole test passes while proving nothing.
-   for f in server/.env .env; do [ -f "$f" ] && mv "$f" "$f.keep"; done
-   docker compose up --build            # or: npm run dev
+   # root .env, so moving only one of them leaves the key load                              EXPECTED to be worse with Chennai place names and
+                              code-mixed speech, because the Web Speech API has
+                              no custom-vocabulary parameter at all, so the
+                              route's place names cannot be given to it.
+                              NOT MEASURED - see below.
+   Model escalation        -> phrasings outside the offline list are not
+                              understood. The ~53 known phrasings, in English,
+                              Tanglish, Hinglish, Kanglish AND native script,
+                              all still work.
 
- Expected, all verified 2026-11-28:
-   - the server BOOTS and logs "Gemini key: not set (OPTIONAL ...)"
-   - /health returns geminiKey: false
-   - the main screen renders, with an amber "key not set" banner
-   - all six tools answer normally
-   - /route returns real OSRM data
-   - /stt returns HTTP 503 {"fallback":"webspeech"} - NOT a crash
-   - /intent escalation returns lowConfidence - NOT a crash
-   - node web/scripts/testEndToEnd.mjs still passes 14/14
+ Everything else is unaffected: all six tools, OSRM routing, Overpass flyovers,
+ the map, Highway Mode, alerts, saved places, telemetry.
 
- WHAT IS ACTUALLY LOST WITHOUT A KEY (only these two):
-
-   Gemini speech-to-text   -> the browser's Web Speech API transcribes instead.
-                              EXPECTED to be worse with Chennai place names and
+ THAT ACCURA                              EXPECTED to be worse with Chennai place names and
                               code-mixed speech, because the Web Speech API has
                               no custom-vocabulary parameter at all, so the
                               route's place names cannot be given to it.
@@ -832,24 +929,19 @@
       the transcript from the demo panel.
    3. Compare against the Gemini transcript of the SAME audio, counting place
       names spelled wrong. That is the only honest version of this claim.
+g clips in the scratchpad (stt-tanglish, stt-place)
+      into Chrome's microphone input - a virtual audio cable, or just play
+      them through a speaker at the mic.
+   2. Unset the key so the browser engine is chosen, say each clip,                              Worse with Chennai place names and code-mixed
+                              speech, because it has no custom vocabulary.
+   Model escalation        -> phrasings outside the offline list are not
+                              understood. The ~53 known phrasings, in English,
+                              Tanglish, Hinglish, Kanglish AND native script,
+                              all still work.
 
- WHERE THE APP SAYS SO:
-   - boot log           "Gemini key: not set (OPTIONAL - runs fine without it)"
-   - main screen        amber banner naming what still works
-   - at the moment it   amber "API KEY NOT SET" box under the mic bar, with the
-     actually matters   specific reason:
-                          after a browser-transcribed answer, or
-                          after an unknown phrasing, or
-                          if the browser ALSO has no speech recognition
-   - engine badge       "Web Speech" instead of "Gemini" on the transcript
-   - demo panel         Telemetry tab shows NO KEY
-
- TEST THE IN-THE-MOMENT MESSAGE, with no key:
-
-   SAY     "how far"            (a phrasing the offline list knows)
-   EXPECT  Trip: <n> kilometers to the drop - a normal answer, no fuss
-
-   SAY     "is it worth taking this trip or should i head back"
+ Everything else is unaffected: all six tools, OSRM routing, Overpass flyovers,
+ the map, Highway Mode, alerts, saved places, telemetry.
+ng this trip or should i head back"
            (deliberately unusual, so it needs the model)
    EXPECT  it says the phrasing is not in the offline list and the fallback
            needs a key - NOT just "Say that again?", which would blame you
@@ -924,6 +1016,4 @@
                                         next rider gets it instantly.
    You are talking while the screen
      says Thinking .................... the mic/label desync is back. See 3.16.
-
- Full voice protocol with ~60 spoken cases: docs/voice-test-cases.md
- Measured API behaviour and why it differs from the SRS: docs/api-notes.md
+env change ....... full restart, not watch (see 0)

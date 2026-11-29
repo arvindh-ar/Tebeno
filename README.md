@@ -23,7 +23,7 @@ that they are unavailable rather than failing:
 | --- | --- |
 | Speech to text | the browser's Web Speech API instead of Gemini |
 | Unusual phrasings | not escalated to the model; the local matcher answers the known ones |
-| Everything else | tap to speak, all six answers, OSRM routing, the map, Highway Mode |
+| Everything else | tap to speak, hands-free listening, spoken turn-by-turn guidance, all six answers, OSRM routing, the map, Highway Mode |
 
 Verified keyless: the server boots, `/health` reports `geminiKey: false`, all
 six tools answer, `/route` returns real OSRM data, `/stt` returns a clean 503
@@ -127,22 +127,33 @@ Gemini and pays a round trip. Highway Mode's buttons skip both STT and the model
 node web/scripts/testMatcher.mjs     # intent accuracy + native-script cancel/confirm
 node web/scripts/testEndToEnd.mjs    # chip -> matcher -> backend -> reply (needs the server)
 node web/scripts/testReadback.mjs    # readback confirmation flow (needs the server)
+node web/scripts/testGuidance.mjs    # proactive turn calls (no server needed)
 ```
 
 `testMatcher.mjs` is the harness for SRS §9 item 3 — add real rider phrases to it as
 they are collected, and its pass rate is the NFR-03 number.
 
-Current: **53/53** on the matcher, **14/14** end to end, **60/60** on readback,
-every backend call under 110ms.
+Current: **53/53** on the matcher, **14/14** end to end, **71/71** on readback,
+**33/33** on guidance, every backend call under 110ms.
+
+`testEndToEnd.mjs` and `testReadback.mjs` both need `npm run dev:server` running.
+Without it they fail as "Say that again?" on every case that reaches a tool,
+which looks like a logic regression and is not one.
+
+There is also a graded eval suite for the model-backed paths — see
+[evals/README.md](./evals/README.md) and `npm run eval`. Those measure judgement
+(which tool, yes or no) as rates with confidence intervals, rather than as
+pass/fail.
 
 The last four matcher cases are verbatim `gemini-3.5-transcribe` output rather than
 hand-written phrases — one of them caught a real miss. See
 [docs/api-notes.md](./docs/api-notes.md).
 
-## Three places this departs from the SRS
+## Four places this departs from the SRS
 
-All three are forced by what the APIs actually do. Full detail in
-[docs/api-notes.md](./docs/api-notes.md).
+The first three are forced by what the APIs actually do. Full detail in
+[docs/api-notes.md](./docs/api-notes.md). The fourth is a judgement call,
+described below.
 
 1. **`gemini-3.5-flash` does not exist.** Using `gemini-3.5-flash-lite` (Stable,
    function calling supported, lowest-latency tier).
@@ -153,7 +164,30 @@ All three are forced by what the APIs actually do. Full detail in
    too, which would cause false positives. The recorded clip is kept in memory so the
    second pass re-reads the *same* audio rather than asking the rider to repeat.
 
-Together these answer SRS §10 open issue #1 with a clear **no** on both halves.
+4. **Voice is no longer disabled above 70 km/h.** FR-04 reads as "speech input
+   is disabled in Highway Safety Mode", and it used to be: above 70 km/h the
+   Tap to Speak button disappeared and the handlebar press was swallowed
+   entirely.
+
+   That reading made the rider less safe, not more. The intent behind FR-04 is
+   that a rider at speed should not be *reading* a screen or waiting on a
+   recognition that might fail — so the three one-tap buttons answer instantly,
+   with no microphone and no model call, and they remain the prominent, default
+   path at speed. But taking speech away as well left a rider doing 75 km/h who
+   wanted anything those three buttons do not cover with exactly one option:
+   pick up the phone. That is the hazard this product exists to remove, and the
+   old behaviour pushed riders toward it precisely when it was most dangerous.
+
+   Worse, a swallowed press is indistinguishable from a dead button. The rider
+   gets no chime and no screen change, learns the device is unreliable, and
+   stops trusting it at lower speeds too.
+
+   So Highway Mode now shows the three instant buttons *and* a speak target,
+   and the handlebar button works at any speed. What FR-04 protects — no
+   reading, no waiting, a guaranteed-fast path — is kept intact.
+
+Together the first three answer SRS §10 open issue #1 with a clear **no** on
+both halves.
 
 ## Known gaps and future improvements
 
@@ -212,7 +246,38 @@ are. None of them block the demo.
    the prototype demonstrates is the interrupt path (an alert cuts off speech
    within 500 ms and is logged as an interruption), not the triggering.
 
-7. **The yes/no classifier costs a round trip when the word list misses.**
+7. **The handlebar button is simulated, not driven.** One press means yes and
+   two mean no while a confirmation is pending, and outside one a press starts
+   or stops listening. That gesture layer is real and testable, but there is no
+   BLE underneath it: no pairing flow, no HID report descriptor parsing, no
+   debounce against switch bounce, and no handling of a remote that sends key
+   repeat while held. It listens for the keystrokes (`Enter`, `Space`,
+   `MediaPlayPause`) that a generic BLE remote paired by the OS already
+   delivers, which is enough to demonstrate the interaction and nothing more.
+
+   Doing it properly means choosing a button, reading what it actually sends,
+   and debouncing it — a double press at 60 km/h in gloves is not two clean
+   events. The 320ms window in `DOUBLE_TAP_MS`
+   ([web/src/App.jsx](./web/src/App.jsx)) is a desk-chosen number and has never
+   been tried by someone wearing gloves on a moving bike. Expect to change it.
+
+8. **Always-on listening has not been tested for battery, heat or cost.** The
+   hands-free mode re-arms the microphone after every answer. A pass that hears
+   no voice is discarded on the phone, so silence costs nothing in network or
+   API terms — but a microphone and an encoder running continuously for a
+   six-hour shift is a battery question nobody has measured, on a phone that is
+   also running the map and is clamped in direct Chennai sun. It is opt-in and
+   defaults off for that reason as much as for privacy.
+
+9. **Proactive guidance uses scripted environmental data.** Turn calls come
+   from real OSRM geometry, but the flyover, traffic and elevation notes are
+   the scripted `demoScenario` values, because free OSRM has no traffic or
+   elevation layer and Overpass coverage is patchy. The distances are derived
+   from live speed and the announcements are real; what triggers the
+   non-turn ones is a fixture. There is still no hazard detection of any kind
+   (see 6).
+
+10. **The yes/no classifier costs a round trip when the word list misses.**
    Measured 2.5–3.6s. Common replies never reach the network, but an unusual
    one is correct and slow. Growing `CONFIRM_WORDS` in
    [web/src/intent/phrases.js](./web/src/intent/phrases.js) from real rider

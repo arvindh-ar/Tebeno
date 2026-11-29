@@ -325,6 +325,33 @@ S.append(P(
     "None of that needs a screen. All of it currently costs a glance. The design target is therefore not "
     "\"a better map\" but \"no reason to look at the map\".", body))
 
+S.append(P("The glance is already known to be unsafe, by everyone", h2))
+S.append(P(
+    "India's first national study of distracted driving (SaveLife Foundation with TNS India, 2017; 1,749 "
+    "drivers surveyed across eight cities including Chennai) asked respondents how they felt as "
+    "passengers. 96% said they felt extremely unsafe if their driver was talking on the phone - and "
+    "86% felt extremely unsafe even when the driver was only using a navigation system for "
+    "directions. Checking the map is not perceived as the safe alternative to taking a call. It is "
+    "perceived as very nearly as dangerous.", body))
+S.append(P(
+    "Two further findings from the same study shape the design more than the headline number does. "
+    "94% of respondents believe using a phone while driving is dangerous, and 20% have already had a "
+    "near-miss or a crash because of it - so this is not a problem of awareness, and telling riders to "
+    "stop looking is advice they have already heard and already agree with. And 43% said they would "
+    "say nothing to a driver even when they felt unsafe, which means the passenger pressure that "
+    "might otherwise correct the behaviour mostly does not arrive.", body))
+S.append(P(
+    "A rider who knows the glance is dangerous, has possibly already crashed because of it, and will "
+    "not be challenged by the person sitting behind them, will keep glancing for as long as the answer "
+    "is only available on screen. That is the argument for removing the reason to look rather than "
+    "adding another warning against looking.", body))
+S.append(P(
+    "Two caveats on that evidence, stated rather than buried. The study surveyed drivers across all "
+    "vehicle types - two-wheeler, four-wheeler, auto-rickshaw, truck and bus - reporting how they feel "
+    "when they are the passenger; it is not a survey of bike-taxi pillion passengers specifically. And "
+    "it was published in 2017, before app-based bike taxis reached their current scale. The direction "
+    "is well evidenced; the exact figure should not be quoted as describing this market today.", body))
+
 S.append(P("What the rider can ask", h2))
 S.append(table([
     ["Question", "Answer the rider hears"],

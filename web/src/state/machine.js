@@ -210,6 +210,51 @@ export function createMachine(deps = {}) {
     await say(alertText);
   }
 
+  /**
+   * Proactive guidance: the app speaking without being asked.
+   *
+   * Distinct from interrupt(), which is a safety alert and outranks
+   * everything. This is a turn call or a flyover note, which is useful but
+   * never worth talking over the rider.
+   *
+   * The refusal rules are the whole value of this function:
+   *   THINKING / ANSWERING  refuse. The rider asked a question and is owed
+   *                         that answer; cutting it off to narrate a turn
+   *                         trades something they wanted for something they
+   *                         did not ask for.
+   *   LISTENING             pre-empt, but only with the microphone open for a
+   *                         new question. A readback or a pending action is a
+   *                         question we asked THEM, and abandoning it would
+   *                         lose their half-given consent (FR-26).
+   *
+   * Returns true only if the line was actually spoken, so the caller knows
+   * whether to retire the announcement or offer it again.
+   */
+  async function announce(text, { kind = 'guidance' } = {}) {
+    if (!String(text || '').trim()) return false;
+    if (state === STATES.THINKING || state === STATES.ANSWERING) return false;
+    if (state === STATES.LISTENING) {
+      if (pendingReadback || pendingAction) return false;
+      // Close the microphone we opened for a question that has not arrived.
+      abort?.abort();
+    }
+
+    const ctx = deps.getContext?.() || {};
+    logInteraction({
+      trigger: 'proactive',
+      mode: ctx.mode,
+      speedKmh: ctx.speedKmh,
+      spokenText: text,
+      matchedTool: kind,
+      matchMethod: 'guidance',
+    });
+
+    // Stored like any other answer, so "repeat" right after a turn call
+    // repeats the turn call (FR-13, FR-16).
+    await say(text);
+    return true;
+  }
+
   /** FR-19: stop at once, reopen listening. */
   async function cancel() {
     stopSpeaking();
@@ -832,7 +877,7 @@ export function createMachine(deps = {}) {
   }
 
   return {
-    start, stop, cancel, interrupt, runTool, endTrip, resolveText,
+    start, stop, cancel, interrupt, announce, runTool, endTrip, resolveText,
     /**
      * Answer a live readback from a button press rather than from speech.
      * The plan's FR-25/26 wording is "a clear Yes or a button press"; this is

@@ -11,6 +11,7 @@ import DemoPanel from './components/DemoPanel.jsx';
 import { createMachine, STATES } from './state/machine.js';
 import { MODES, nextMode } from './sim/speedMode.js';
 import { startPlayback } from './sim/routePlayback.js';
+import { createGuide } from './sim/guidance.js';
 import { unlockAudio } from './voice/chime.js';
 import * as trip from './state/tripContext.js';
 import { getHome } from './state/savedPlaces.js';
@@ -29,6 +30,21 @@ import * as api from './api.js';
  * The flag is cleared as it is read, so a manual reload afterwards does not
  * inherit a stale intent to scroll.
  */
+/**
+ * How long a press waits to find out whether a second one is coming.
+ *
+ * 320ms is the usual double-tap window. Shorter and a gloved double press
+ * registers as two singles; longer and the rider notices the lag on a yes.
+ */
+const DOUBLE_TAP_MS = 320;
+
+/**
+ * Pause between one turn ending and always-on listening re-arming. Long
+ * enough that the tail of the spoken answer is not recorded back as the next
+ * question, short enough that the rider can just keep talking.
+ */
+const REARM_DELAY_MS = 700;
+
 const WANTED_SCROLL_TO_MAP = (() => {
   try {
     if (sessionStorage.getItem('scrollToMap') === '1') {
@@ -135,6 +151,32 @@ export default function App() {
     } catch {
       return true; // private mode / blocked storage - default to the demo setting
     }
+  });
+  /**
+   * How the microphone is opened.
+   *
+   *   'ptt'     push to talk: the mic opens on a press and closes after one
+   *             question. The default, and the only mode that is honest about
+   *             when it is recording.
+   *   'always'  hands-free: after each turn settles the app re-arms itself, so
+   *             a rider never presses anything.
+   *
+   * Always-on is not a continuous upload. Each pass still records until
+   * silence, and a pass where the recorder heard no voice is discarded
+   * locally - no clip leaves the phone and no request is made. What it costs
+   * is a microphone that is open most of the time, which is a real privacy
+   * trade and the reason this is opt-in rather than the default.
+   */
+  const [listenMode, setListenMode] = useState(() => {
+    try { return localStorage.getItem('listenMode') === 'always' ? 'always' : 'ptt'; } catch { return 'ptt'; }
+  });
+  /**
+   * Proactive guidance: turn calls and environmental notes spoken unasked.
+   * On by default - a rider who has to ask for every turn is still doing the
+   * work the product claims to remove.
+   */
+  const [guidance, setGuidance] = useState(() => {
+    try { return localStorage.getItem('guidance') !== 'false'; } catch { return true; }
   });
   const [lastSpokenText, setLastSpokenText] = useState('');
   const [consecutiveFailures, setConsecutiveFailures] = useState(0);
@@ -307,6 +349,14 @@ export default function App() {
     try { localStorage.setItem('mapFlipped', String(flipMap)); } catch { /* blocked */ }
   }, [flipMap]);
 
+  useEffect(() => {
+    try { localStorage.setItem('listenMode', listenMode); } catch { /* blocked */ }
+  }, [listenMode]);
+
+  useEffect(() => {
+    try { localStorage.setItem('guidance', String(guidance)); } catch { /* blocked */ }
+  }, [guidance]);
+
   // Changing route reloads the page, which would otherwise dump the presenter
   // back at the top mid-demo. Remember that a route change caused the reload
   // and scroll back to the map once it is on screen.
@@ -350,19 +400,117 @@ export default function App() {
   }, [state, machine]);
 
   // --- FR-05: handlebar BLE button arrives as a plain keydown -------------
+  //
+  // GESTURES
+  // A handlebar button has one switch, and a rider in gloves cannot find a
+  // second one. So the same switch carries two answers by timing:
+  //
+  //   single press   yes / confirm
+  //   double press   no / reject
+  //
+  // The timing cost is paid ONLY while a confirmation is pending. Outside a
+  // readback a press acts immediately - waiting 320ms to find out whether a
+  // second press is coming would put that delay on every question the rider
+  // ever asks, to disambiguate a gesture that means nothing at that moment.
+  // Inside a readback the delay is unavoidable and worth it: "yes" arriving
+  // 320ms late is fine, "yes" when the rider meant "no" is not.
+  //
+  // HARDWARE: NOT IMPLEMENTED. There is no BLE pairing, no HID descriptor
+  // parsing and no debounce against switch bounce. This listens for the
+  // keystrokes a generic BLE remote sends when paired by the OS, which is
+  // enough to demonstrate the interaction and nothing more. See README,
+  // "Known gaps and future improvements".
+  const tapRef = useRef({ count: 0, timer: null });
+
+  const handleHandlebarPress = useCallback(() => {
+    unlockAudio();
+    // No confirmation pending: act now, no gesture to disambiguate.
+    if (!machine.pendingReadback) {
+      if (machine.state === STATES.IDLE) machine.start({ trigger: 'ble_button' });
+      else machine.cancel(); // a press mid-turn means stop (FR-19)
+      return;
+    }
+
+    const t = tapRef.current;
+    t.count += 1;
+    if (t.timer) clearTimeout(t.timer);
+    t.timer = setTimeout(() => {
+      const n = t.count;
+      t.count = 0;
+      t.timer = null;
+      // One press is a yes, two is a no. Three or more is a rider mashing the
+      // button, which is a refusal if it is anything.
+      machine.answerReadback(n === 1);
+    }, DOUBLE_TAP_MS);
+  }, [machine]);
+
+  useEffect(() => () => {
+    if (tapRef.current.timer) clearTimeout(tapRef.current.timer);
+  }, []);
+
   useEffect(() => {
     const onKey = (e) => {
       // A BLE HID button typically sends Enter, Space or a media key.
       if (['Enter', ' ', 'Space', 'MediaPlayPause'].includes(e.key)) {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
         e.preventDefault();
-        if (modeRef.current === MODES.CITY) machine.start({ trigger: 'ble_button' });
+        // No mode gate: speech now works at highway speed too. The gate used
+        // to drop the press entirely above 70 km/h, which from the saddle is
+        // indistinguishable from a flat battery.
+        handleHandlebarPress();
       }
       if (e.key === 'Escape') machine.cancel(); // FR-19
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [machine]);
+  }, [machine, handleHandlebarPress]);
+
+  // --- always-on listening ------------------------------------------------
+  // Re-arm once the machine is back at rest. Driven off `state` rather than a
+  // timer so it can never stack two listening windows: there is exactly one
+  // IDLE transition per turn.
+  useEffect(() => {
+    if (listenMode !== 'always') return undefined;
+    if (state !== STATES.IDLE) return undefined;
+    if (micBlocked) return undefined; // re-arming into a denied mic loops forever
+    const t = setTimeout(() => {
+      // Re-check: the rider may have started a turn during the pause.
+      if (machine.state === STATES.IDLE) machine.start({ trigger: 'always_on' });
+    }, REARM_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [listenMode, state, micBlocked, machine]);
+
+  // Leaving always-on must actually close the microphone, not wait for the
+  // current window to time out.
+  useEffect(() => {
+    if (listenMode === 'ptt' && machine.state === STATES.LISTENING) machine.stop();
+  }, [listenMode, machine]);
+
+  // --- proactive guidance -------------------------------------------------
+  // The guide is rebuilt whenever the route changes; it holds what has already
+  // been said, so it must not survive a route it no longer describes.
+  const guideRef = useRef(null);
+  useEffect(() => {
+    guideRef.current = route
+      ? createGuide({ steps: route.steps, totalM: route.distanceM, scenario: route.scenario })
+      : null;
+  }, [route]);
+
+  useEffect(() => {
+    if (!guidance || !guideRef.current) return;
+    const a = guideRef.current.due({
+      progressM: tick.progressM,
+      speedKmh: speedRef.current,
+      position: tick.position,
+    });
+    if (!a) return;
+    // commit() only on a line that was actually spoken. The machine refuses
+    // while the rider is mid-question, and a refused call has to stay due or
+    // the turn is simply never announced.
+    machine.announce(a.text, { kind: a.kind }).then((spoken) => {
+      if (spoken) guideRef.current?.commit(a);
+    });
+  }, [tick, guidance, machine]);
 
   // --- handlers -----------------------------------------------------------
   const handleSpeak = useCallback(() => {
@@ -454,6 +602,7 @@ export default function App() {
         explainIndicators={explainIndicators}
         degraded={degraded}
         pendingReadback={pendingReadback}
+        listenMode={listenMode}
         onConfirmReadback={() => machine.answerReadback(true)}
         onRejectReadback={() => machine.answerReadback(false)}
         onSpeak={handleSpeak}
@@ -497,6 +646,10 @@ export default function App() {
         onShowMap={setShowMap}
         flipMap={flipMap}
         onFlipMap={setFlipMap}
+        listenMode={listenMode}
+        onListenMode={setListenMode}
+        guidance={guidance}
+        onGuidance={setGuidance}
         routeList={routeList}
         routeId={routeId || routeList[0]?.id}
         route={route}

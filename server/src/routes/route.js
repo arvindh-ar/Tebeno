@@ -53,6 +53,12 @@ routeRouter.get('/route', async (req, res) => {
         traffic: demoScenario.traffic,
         rideStatus: demoScenario.rideStatus,
         drop: demoScenario.drop,
+        // Sent so the client can announce a flyover BEFORE being asked. The
+        // rider needs "stay on the service road" while there is still time to
+        // move left, not after they have committed to the ramp, and a round
+        // trip to decide that is a round trip too many. These are public
+        // landmarks with no rider data in them.
+        flyovers: demoScenario.flyovers,
       },
       attribution: OSM_ATTRIBUTION_TEXT,
     });

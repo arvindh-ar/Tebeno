@@ -186,6 +186,8 @@ export default function DemoPanel({
   routeList, routeId, onRouteId, route,
   progressM, onSeek, showMap, onShowMap,
   flipMap, onFlipMap,
+  listenMode, onListenMode,
+  guidance, onGuidance,
   explainIndicators, onExplainIndicators,
   onQuery, onForceFailure, onAlert,
   onNewTrip, onGeocode,
@@ -365,6 +367,26 @@ export default function DemoPanel({
                       <option value="always">every question</option>
                     </select>
                   </label>
+                  <label className="flex items-center gap-1.5" title="Push to talk opens the mic on a press; hands-free re-arms it after every answer">
+                    <span className="text-zinc-400">mic</span>
+                    <select
+                      value={listenMode}
+                      onChange={(e) => onListenMode(e.target.value)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-zinc-300"
+                    >
+                      <option value="ptt">push to talk</option>
+                      <option value="always">hands-free</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5" title="Speak turns and environmental notes without being asked">
+                    <input
+                      type="checkbox"
+                      checked={guidance}
+                      onChange={(e) => onGuidance(e.target.checked)}
+                      className="accent-green-500"
+                    />
+                    <span className="text-zinc-400">speak turns unasked</span>
+                  </label>
                   <label className="flex items-center gap-1.5" title="Turn the map 180 degrees so the drop is at the top">
                     <input
                       type="checkbox"
@@ -414,6 +436,29 @@ export default function DemoPanel({
                   shows the drop below the start. Caveat: street names are drawn into the
                   map tiles, so they read upside down when flipped. Untick for readable
                   labels with the start on top.
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  <b className="text-sky-400">Mic</b> &mdash; <b>push to talk</b> opens the
+                  microphone on a press and closes it after one question.{' '}
+                  <b>Hands-free</b> re-arms it automatically after every answer, so the rider
+                  never presses anything. Hands-free is not a continuous upload: each pass
+                  records until silence, and a pass with no voice in it is discarded on the
+                  phone without a request being made. What it costs is a microphone that is
+                  open most of the time, which is why it is opt-in.
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  <b className="text-green-400">Speak turns unasked</b> announces each turn
+                  twice &mdash; once far enough out to change lane, once at the junction &mdash;
+                  plus flyovers, traffic and the drop. The distances are derived from current
+                  speed rather than fixed, because 200 metres is 36 seconds at 20 km/h and
+                  12 seconds at 60. It never talks over an answer the rider asked for.
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  <b className="text-amber-400">Handlebar button</b> &mdash; while a
+                  confirmation is pending, <b>one press means yes</b> and{' '}
+                  <b>two presses mean no</b>. Outside a confirmation a press acts immediately:
+                  start listening, or stop whatever is running. The BLE hardware itself is not
+                  implemented &mdash; this reads the keystrokes a paired remote sends.
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
                   <b className="text-sky-400">Confirm</b> reads the question back &mdash;

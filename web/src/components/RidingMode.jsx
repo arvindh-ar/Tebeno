@@ -21,7 +21,7 @@
  */
 import { STATES } from '../state/machine.js';
 import { readbackText } from '../intent/localMatcher.js';
-import { MODES, ENTER_HIGHWAY_KMH, EXIT_HIGHWAY_KMH } from '../sim/speedMode.js';
+import { MODES, ENTER_HIGHWAY_KMH } from '../sim/speedMode.js';
 
 const STATE_LABEL = {
   [STATES.IDLE]: 'Ready',
@@ -52,7 +52,7 @@ const HINTS = {
   answering: 'Speaking the answer aloud.',
   confirm:   'Rising 3-tone chime = answer me. Say yes or no, or tap a button.',
   city:      'City Mode, under 70 km/h: you can ask by voice.',
-  highway:   'Highway Mode, over 70 km/h: voice is off, buttons only.',
+  highway:   'Over 70 km/h: big buttons answer instantly, voice still works.',
   level:     'Mic level. If this stays flat, the mic is not picking you up.',
   gemini:    'Transcribed by Gemini, with Chennai place names loaded.',
   webspeech: 'Gemini was unavailable, so the browser transcribed it instead.',
@@ -182,6 +182,7 @@ export default function RidingMode({
   explainIndicators = true,
   degraded = null,
   pendingReadback = null,
+  listenMode = 'ptt',
   onConfirmReadback,
   onRejectReadback,
   onSpeak,
@@ -325,22 +326,43 @@ export default function RidingMode({
           </div>
         </div>
       ) : highway ? (
-        /* FR-04: speech input is DISABLED above 70 km/h. Three one-tap
-           buttons only - at speed, a failed recognition is a hazard, and
-           these call their tools directly with no STT and no model call. */
+        /* Highway Safety Mode.
+
+           Speech used to be DISABLED here, per a strict reading of FR-04.
+           That reading is now reversed, deliberately: taking the microphone
+           away above 70 km/h removes the only input that does not require
+           the rider to aim a thumb at a target while moving fast. A rider at
+           speed who wants something the three buttons do not cover was left
+           with nothing but the phone itself - which is the hazard this whole
+           product exists to remove.
+
+           What FR-04 was protecting is kept. The three one-tap buttons stay,
+           they stay first, and they still call their tools directly with no
+           STT and no model call, so the fastest and most reliable path is
+           also the most prominent one. Voice is the fallback at speed, not
+           the default. */
         <div className="flex flex-col gap-3">
           <div className="flex gap-3">
             <BigButton onClick={onNextTurn} disabled={busy} tone="primary">Next Turn?</BigButton>
             <BigButton onClick={onFlyover} disabled={busy} tone="warn">Flyover /<br />Under?</BigButton>
           </div>
-          <BigButton onClick={onRepeat} disabled={busy}>Repeat Last</BigButton>
+          <div className="flex gap-3">
+            <SpeakButton
+              onSpeak={onSpeak}
+              listening={listening}
+              busy={busy}
+              listenMode={listenMode}
+              compact
+            />
+            <BigButton onClick={onRepeat} disabled={busy}>Repeat Last</BigButton>
+          </div>
           <p className="text-center text-xs text-zinc-600">
-            Voice disabled above {ENTER_HIGHWAY_KMH} km/h &middot; returns below {EXIT_HIGHWAY_KMH}
+            Buttons answer instantly &middot; voice also works above {ENTER_HIGHWAY_KMH} km/h
           </p>
           {explainIndicators ? (
             <Hint show tone="amber">
-              These answer instantly: no microphone and no model call, so there is nothing
-              to mishear at speed.
+              The two buttons above answer with no microphone and no model call, so there is
+              nothing to mishear at speed. Voice is here as well for anything they do not cover.
             </Hint>
           ) : null}
         </div>
@@ -350,27 +372,51 @@ export default function RidingMode({
            each - that requirement is about a gloved thumb finding the target,
            and half the screen clears it comfortably. */
         <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={onSpeak}
-            disabled={busy && !listening}
-            className={`no-select flex-1 min-h-[16vh] rounded-3xl border-2 text-white
-              flex flex-col items-center justify-center gap-1 px-3 transition-colors
-              disabled:opacity-40
-              ${listening
-                ? 'listening border-green-400 bg-green-600'
-                : 'border-green-600 bg-green-700 active:bg-green-600'}`}
-          >
-            <span className="text-2xl font-black leading-tight text-center">
-              {listening ? 'Listening…' : 'Tap to Speak'}
-            </span>
-            <span className="text-xs text-white/70 text-center">
-              {listening ? 'Ask your question' : 'or handlebar button'}
-            </span>
-          </button>
+          <SpeakButton
+            onSpeak={onSpeak}
+            listening={listening}
+            busy={busy}
+            listenMode={listenMode}
+          />
           <BigButton onClick={onRepeat} disabled={busy}>Repeat Last</BigButton>
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * The speak target, shared by City and Highway so the two cannot drift apart.
+ *
+ * In always-on mode the label stops saying "Tap to Speak", because tapping is
+ * not what makes it listen - the app re-arms itself, and a button that claims
+ * otherwise teaches the rider the wrong model of what is recording them. It
+ * stays pressable: a tap is still the way to cut a window short and start a
+ * fresh one.
+ */
+function SpeakButton({ onSpeak, listening, busy, listenMode, compact = false }) {
+  const always = listenMode === 'always';
+  return (
+    <button
+      type="button"
+      onClick={onSpeak}
+      disabled={busy && !listening}
+      className={`no-select flex-1 ${compact ? 'min-h-[12vh]' : 'min-h-[16vh]'}
+        rounded-3xl border-2 text-white
+        flex flex-col items-center justify-center gap-1 px-3 transition-colors
+        disabled:opacity-40
+        ${listening
+          ? 'listening border-green-400 bg-green-600'
+          : 'border-green-600 bg-green-700 active:bg-green-600'}`}
+    >
+      <span className={`${compact ? 'text-xl' : 'text-2xl'} font-black leading-tight text-center`}>
+        {listening ? 'Listening…' : always ? 'Hands-free' : 'Tap to Speak'}
+      </span>
+      <span className="text-xs text-white/70 text-center">
+        {listening
+          ? 'Ask your question'
+          : always ? 'just talk — mic re-arms itself' : 'or handlebar button'}
+      </span>
+    </button>
   );
 }
