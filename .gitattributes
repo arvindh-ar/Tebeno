@@ -1,0 +1,27 @@
+# Git on Windows is configured with core.autocrlf=true, and with no rule here
+# it guessed that Rider-CoPilot-Judges.pdf was text. That guess is destructive:
+# on checkout it rewrites every LF byte to CRLF, and a PDF whose bytes have
+# been rewritten does not open. A judge cloning this repo would have got a
+# corrupt file. Mark every binary format explicitly.
+*.pdf   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.ico   binary
+*.webm  binary
+*.wav   binary
+*.m4a   binary
+*.mp3   binary
+*.ogg   binary
+*.woff  binary
+*.woff2 binary
+
+# Source stays LF in the repo and is checked out however the platform wants.
+*.js    text eol=lf
+*.jsx   text eol=lf
+*.mjs   text eol=lf
+*.json  text eol=lf
+*.css   text eol=lf
+*.md    text eol=lf
+*.py    text eol=lf
+*.yml   text eol=lf
