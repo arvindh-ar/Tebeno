@@ -463,7 +463,7 @@ S.append(P("Latency breakdown", h2))
 S.append(table([
     ["Path", "Measured", "Share of questions"],
     ["Local matcher to tool, no model call", "4-110 ms", "the large majority"],
-    ["Highway Mode buttons, no speech, no model", "4-10 ms", "all highway questions"],
+    ["Highway Mode buttons, no speech, no model", "4-10 ms", "three fixed questions, at speed"],
     ["Gemini tool routing (the escalation path)", "2,477-3,180 ms median", "the exception"],
     ["Gemini speech-to-text", "3,275-4,092 ms", "every spoken question"],
 ], [74 * mm, 38 * mm, W - 112 * mm]))
@@ -623,10 +623,22 @@ S.append(P(
 
 S.append(P("Highway Mode", h2))
 S.append(P(
-    "Above 70 km/h speech input is disabled entirely and three large buttons appear, each calling its tool "
-    "directly with no transcription and no model call - four to ten milliseconds. At speed, a failed "
-    "recognition is itself a hazard. The mode exits below 60 km/h, deliberately asymmetric so that "
-    "stop-start traffic cannot make the interface flicker, which would be a hazard of its own.", body))
+    "Above 70 km/h three large buttons appear - <b>Next Turn?</b>, <b>Flyover / Under?</b> and <b>Repeat "
+    "Last</b> - each calling its tool directly with no transcription and no model call, in four to ten "
+    "milliseconds. The mode exits below 60 km/h, deliberately asymmetric so that stop-start traffic "
+    "cannot make the interface flicker, which would be a hazard of its own.", body))
+S.append(P(
+    "Speech is <b>not</b> disabled at speed, and this is a deliberate departure from FR-04, which says it "
+    "should be. The original reasoning was that a failed recognition at 70 km/h is itself a hazard. That "
+    "is true, and it is outweighed: switching voice off removes the only hands-free route to an answer at "
+    "exactly the moment when looking down at a phone is most dangerous. A recognition that fails costs a "
+    "few seconds and a repeat. A glance at 70 km/h is the specific act this product exists to remove.", body))
+S.append(P(
+    "So the buttons are an addition rather than a replacement. They remain the fastest and most reliable "
+    "way to ask the three questions that matter most at speed, and they are what a rider should reach "
+    "for; the voice path stays available alongside them and behaves identically in both modes. Neither "
+    "voice pipeline contains a test of the current mode - the speed only changes what is on the screen, "
+    "never what the rider is allowed to say.", caption))
 
 S.append(P("Alert interruption", h2))
 S.append(P(
