@@ -111,6 +111,38 @@ web/              React + Vite + Tailwind
   src/telemetry/  interaction log + CSV export
 ```
 
+## Deploying
+
+Two shapes, both supported.
+
+**Two containers, locally.** `docker compose up --build`, then open
+http://localhost:5173. nginx serves the built app and proxies `/api` to the
+backend, so the browser only ever talks to one origin. This is the better
+arrangement when you control the network: nginx serves static files far more
+efficiently than Express, and the halves restart independently.
+
+**One service, on a host.** `Dockerfile` at the repo root builds the front end
+and hands it to the backend to serve. Build context is the repo root:
+
+```
+docker build -t rider-copilot .
+docker run -p 8787:8787 -e GEMINI_API_KEY=... rider-copilot
+```
+
+Use this on Render, Fly or Cloud Run. Deployed as two services the halves land
+on two domains, and CORS, a build-time backend URL and a second cold start all
+become your problem - none of which is inherent to the app, it is just the cost
+of splitting the origin. One service puts the origin back together, and
+`CORS_ORIGIN` and `VITE_API_BASE` both stop mattering.
+
+On Render: Root Directory empty, Dockerfile Path `./Dockerfile`, Docker Build
+Context Directory `.`. Set `GEMINI_API_KEY` in the service environment - never
+in the repo. The app boots without one and says so.
+
+The API is mounted at both `/` and `/api`, so all three arrangements (nginx,
+the Vite dev proxy, and serving the front end directly) work from one build.
+
+
 ## The two voice pipelines
 
 Voice is the whole product, so it is built as two subsystems with one owner

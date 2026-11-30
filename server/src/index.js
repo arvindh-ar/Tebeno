@@ -4,6 +4,9 @@
  * Holds the only copy of the Gemini API key (NFR-11) and fronts Gemini, OSRM,
  * Nominatim and Overpass for the phone.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { config, hasGeminiKey } from './config.js';
@@ -20,7 +23,24 @@ const app = express();
 app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin.split(',') }));
 app.use(express.json({ limit: '1mb' }));
 
-app.get('/health', (_req, res) => {
+/**
+ * Every endpoint, gathered so it can be mounted twice.
+ *
+ * The prefix differs by deployment, and the app should not have to care:
+ *
+ *   docker compose   nginx proxies /api/ and STRIPS the prefix, so the
+ *                    server sees /intent.
+ *   npm run dev      the Vite proxy does the same (vite.config.js).
+ *   single service   this process serves the built front end itself, so the
+ *                    browser's /api/intent arrives here intact - there is no
+ *                    proxy in front to strip anything.
+ *
+ * Mounting at both / and /api means all three work with one build, and no
+ * existing setup changes behaviour.
+ */
+const api = express.Router();
+
+api.get('/health', (_req, res) => {
   res.json({
     ok: true,
     geminiKey: hasGeminiKey(),
@@ -41,10 +61,38 @@ app.get('/health', (_req, res) => {
   });
 });
 
-app.use(routeRouter);
-app.use(sttRouter);
-app.use(intentRouter);
-app.use(confirmRouter);
+api.use(routeRouter);
+api.use(sttRouter);
+api.use(intentRouter);
+api.use(confirmRouter);
+
+app.use(api);          // behind a proxy that strips /api
+app.use('/api', api);  // serving the front end ourselves
+
+/**
+ * Serve the built front end, when there is one.
+ *
+ * Only present in the single-service image, which builds `web/` and copies
+ * the result here. Running the server on its own - `npm run dev`, or the
+ * docker-compose pair where nginx serves the app - finds no directory and
+ * skips all of this, so nothing changes for either.
+ */
+const WEB_DIST = process.env.WEB_DIST
+  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
+
+if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
+  app.use(express.static(WEB_DIST));
+
+  // Single-page app: a reload on /anything, or a shared link carrying query
+  // parameters, must serve index.html rather than 404. The API is excluded -
+  // an unknown /api path is a real 404 and must say so, not quietly return
+  // an HTML page that the client will fail to parse as JSON.
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(WEB_DIST, 'index.html'));
+  });
+  console.log(`  Serving the front end from ${WEB_DIST}`);
+}
 
 app.use((err, _req, res, _next) => {
   console.error('[error]', err.message);

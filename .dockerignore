@@ -1,0 +1,33 @@
+# Build context for the single-service Dockerfile at the repo root.
+#
+# `COPY web/ ./` would otherwise drag in web/node_modules and a stale
+# web/dist, which are both large and both wrong: dependencies are installed
+# inside the image for the right platform, and the bundle is built there.
+
+node_modules
+**/node_modules
+
+# Never. The key reaches a container through the environment, never through
+# a layer - once copied in, it is in the image history for good.
+.env
+**/.env
+.env.keep
+
+# Built output, rebuilt inside the image.
+dist
+**/dist
+.cache
+**/.cache
+
+.git
+.gitignore
+.github
+
+# Not needed at runtime, and they change on every commit, which would bust
+# the build cache for no reason.
+docs
+evals
+*.pdf
+*.md
+TESTS.txt
+npm-debug.log
