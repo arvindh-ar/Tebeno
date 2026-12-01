@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "Rider Co-Pilot",
+    "slug": "rider-copilot",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
+    "android": {
+      "package": "com.ridercopilot.app",
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "BLUETOOTH_CONNECT",
+        "BLUETOOTH_SCAN",
+        "ACCESS_FINE_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Rider Co-Pilot listens for your question only while the button is held.",
+          "speechRecognitionPermission": "Used to turn your spoken question into text, on the device where possible.",
+          "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
+        }
+      ],
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "neverForLocation": true,
+          "modes": ["peripheral"],
+          "bluetoothAlwaysPermission": "Connects to the handlebar button so you never touch the screen while riding."
+        }
+      ]
+    ]
+  }
+}
